@@ -1,8 +1,8 @@
 # CampusNav: Cloud-Based Smart Indoor Campus Navigation and Facility Locator Using AWS
 
 **Authors:**
-- **Prerana Prakash Talawar** (USN: `1RUA24CSE0333`)
 - **Bhagyshri Laxmikant Gunaga** (USN: `1RUA24CSE0084`)
+- **Prerana Prakash Talawar** (USN: `1RUA24CSE0333`)
 - **Bhuvana M G** (USN: `1RUA24CSE0092`)
 
 *School of Computer Science and Engineering (SoCSE), RV University, Bengaluru, India*
