@@ -195,8 +195,8 @@ CAMPUS NAV/
 ## ⚡ Quick Start (Local Development)
 
 ### 1. Prerequisites
-- **Node.js**: v18.0.0 or higher
-- **npm**: v9.0.0 or higher
+- **Node.js**: v24 LTS (the checked local runtime is v24.13.0); package metadata requires Node 24.x.
+- **npm**: v10 or higher (the checked local version is v11.6.2).
 
 ### 2. Run the Application
 The project includes a unified production build that serves both the frontend web app and the backend API from a single server on port `5000`:
@@ -224,8 +224,8 @@ If you wish to edit frontend code with instant Vite Hot Module Replacement (HMR)
   ```
   *Runs Vite on `http://localhost:3000` with automated proxy to backend*
 
-### 4. Resetting Campus Graph to Paper Baseline
-To restore the database back to the RV University School of Computer Science default model:
+### 4. Local-only sample data
+The seed command replaces the local JSON dataset. It is disabled for MySQL connections to protect production campus records:
 ```bash
 npm run seed
 ```
@@ -243,10 +243,12 @@ Set `ADMIN_USERNAME`, a unique `ADMIN_PASSWORD`, and the generated value as `ADM
 Open **Admin Login** in the top navigation and sign in with the server-configured administrator credentials to reach the Admin Portal. It can:
 - Block/reopen individual graph edges and update classroom/location availability.
 - Mark all locations in a building unavailable or reopen the building.
-- Generate printable PNG QR codes for existing location IDs.
+- Create, edit, and delete blocks, floors, nodes/facilities, edges, faculty, and managed QR labels; deletions confirm dependent-record effects.
+- Configure verified emergency exits as nodes with `facility_type=emergency_exit`.
+- Generate printable PNG QR codes for nodes and managed building/floor/node records.
 - Maintain verified faculty/staff records with cabin, room number, floor, and optional linked campus office; admins can add, edit, and delete records.
 
-For an existing MySQL database, apply `backend/migrations/001_dynamic_route_status.sql` once before using the new route/status fields, then `backend/migrations/002_faculty_location_details.sql` for faculty cabin, room number, and floor fields, and `backend/migrations/003_floor_plan_object_key.sql` before uploading floor plans. The last migration adds persistent S3 object-key storage so expiring signed URLs are generated when floors are fetched rather than saved in MySQL. Fresh databases receive these fields from `backend/schema.sql`. Back up the database before applying migrations.
+For an existing MySQL database, apply only migrations not already applied: `001_dynamic_route_status.sql`, `002_faculty_location_details.sql`, `003_floor_plan_object_key.sql`, and `004_qr_location_records.sql`. Migration 004 adds an empty QR-record table; it does not alter campus rows. Fresh databases receive these tables and fields from `backend/schema.sql`. Take and verify a database backup before migrations.
 
 ### 6. Navigation additions and requirements
 - Dijkstra remains the default. A* can be selected in the route panel; it uses an admissible coordinate heuristic and falls back to a zero heuristic where map coordinates cannot safely guide the search.
@@ -254,8 +256,8 @@ For an existing MySQL database, apply `backend/migrations/001_dynamic_route_stat
 - Route instructions can be stepped through; selecting a step switches the indoor map to that floor and highlights the current segment.
 - The indoor walking tracker estimates steps and distance from device motion, and shows approximate calories burned using the entered body weight. Calorie values are estimates, not medical measurements.
 - Voice search and spoken instructions use browser speech APIs and require microphone permission/browser support.
-- QR scanning uses the device camera and the browser `BarcodeDetector` API. It requires camera permission and a secure context (localhost or HTTPS). Admin-generated codes contain the location ID; print and place the labels at the corresponding real locations. Manual starting-location selection remains available.
-- The map's **Save offline** control caches the campus overview image and current blocks/floors/nodes/edges. The production app shell and static assets are cached by a service worker; offline route calculation uses cached graph data when available, otherwise the bundled fallback data.
+- QR scanning uses the device camera and the browser `BarcodeDetector` API. It requires camera permission and a secure context (localhost or HTTPS). Managed block/floor labels must be explicitly linked to a verified routable node by an administrator. Manual starting-location selection remains available.
+- The map's **Save offline** control stores blocks/floors/nodes/edges/faculty in IndexedDB and caches the campus overview image and API responses. The service worker caches the app shell and static assets. Offline search and route calculations use the local snapshot; snapshots older than seven days are marked as potentially outdated. A live-server check is required before replacing a snapshot, and snapshot refresh runs after reconnecting.
 - The project currently includes the RVU campus overview image, but not verified floor-plan images for each building/floor. Do not treat generated sample graph coordinates or sample timetable entries as official campus data. Supply approved floor plans and records before using them for real-world directions or live occupancy.
 - Floor-plan uploads use the AWS SDK when `CAMPUSNAV_S3_BUCKET` is configured and fall back to local `/uploads` storage if S3 is unavailable. The server's AWS credential provider chain (preferably an instance role) must have the required S3 permissions. CloudWatch metric publishing errors are logged without converting a successful image upload into a failure.
 
@@ -268,9 +270,66 @@ node backend/verify_endpoints.js
 npm run build:frontend
 ```
 
-### 8. Deployment status and AWS verification
+### 8. MySQL/RDS backup and recovery
 
-The following AWS resources were verified read-only in region `ap-south-1`:
+This repository does not connect to RDS or run a backup/restore. Use an operator workstation or EC2 host with private VPC connectivity and an IAM role. Keep database passwords out of command history; `-p` prompts securely. Verify the destination S3 bucket is private, encrypted, and has a lifecycle/retention policy before use.
+
+**Preferred RDS protection:** enable automated backups/PITR with an approved retention period and take a manual RDS snapshot before migrations or maintenance. Confirm the snapshot is `available` in the RDS console/CLI. A point-in-time restore or snapshot restore creates a *new* RDS instance; validate it before changing the application endpoint.
+
+**Optional logical backup to a private S3 bucket (MySQL 8 client):**
+
+```bash
+set -o pipefail
+mysqldump --single-transaction --routines --triggers --events \
+  --set-gtid-purged=OFF --no-tablespaces \
+  -h "$DB_HOST" -P "${DB_PORT:-3306}" -u "$DB_USER" -p "$DB_NAME" \
+  | gzip -c \
+  | aws s3 cp - "s3://<private-backup-bucket>/campusnav/$(date -u +%Y%m%dT%H%M%SZ).sql.gz" \
+      --sse aws:kms --sse-kms-key-id "<approved-kms-key-id>"
+```
+
+Check the `mysqldump`/AWS CLI exit status and verify the resulting object metadata/size and KMS encryption. Never put dump files in the repository; backup/dump extensions are ignored by Git.
+
+**Recovery procedure (destructive to the target database):**
+1. Obtain explicit change-owner approval and identify the exact target endpoint/database. Prefer restoring an RDS snapshot/PITR to a separate instance first.
+2. Take and verify a fresh snapshot of the current target. Stop application writes or place the app in maintenance mode.
+3. Restore to a new instance and validate connectivity, schema, row counts, campus searches, and route results. Do not restore over the running production database as an automated app operation.
+4. Only after a second explicit administrator/change approval, update the protected EC2 environment to the validated endpoint, restart under the deployment runbook, and verify health/navigation. Keep the prior instance/snapshot until the rollback window expires.
+
+Logical restore into an explicitly approved empty/recovery database (not the live database) can use:
+
+```bash
+aws s3 cp "s3://<private-backup-bucket>/campusnav/<approved-object>.sql.gz" - \
+  | gzip -dc \
+  | mysql -h "$RECOVERY_DB_HOST" -P "${DB_PORT:-3306}" -u "$DB_USER" -p "$RECOVERY_DB_NAME"
+```
+
+No restore endpoint or dashboard status is exposed by this app: only RDS/AWS operators can verify backups and recovery readiness.
+
+### 9. Node.js runtime and safe EC2 deployment
+
+The local development environment is Node.js `v24.13.0` and npm `11.6.2`. The package manifests set a Node 24–26 range; the project dependencies currently declare Node 20 or earlier minimums. EC2's installed versions were not accessible from this workspace, and the production process was not interrupted. Before deployment, run `node --version`, `npm --version`, `npm ls --depth=0`, and the test/build commands below on a staging copy using the EC2 OS/architecture. Upgrade the EC2 host to a supported Node LTS only after confirming the app and any separately deployed Lambda/API Gateway runtime. Do not assume changing this repository changes a deployed Lambda runtime.
+
+Safe rollout: create an AMI/EBS and RDS snapshot, stage the release on a separate directory or instance, install with `npm ci` in each project that has a lockfile, build the frontend, run backend tests and health checks, then switch the reverse proxy/service to the staged release. Keep the previous release and AMI for rollback. Do not upgrade Node or restart the production app from this development workspace.
+
+Example EC2-side commands (run only after change approval; adapt service names and paths):
+
+```bash
+node --version
+npm --version
+cd /srv/campusnav && npm ci
+cd /srv/campusnav/backend && npm ci
+cd /srv/campusnav/frontend && npm ci && npm run build
+cd /srv/campusnav
+node backend/test_dijkstra.js
+node backend/verify_endpoints.js
+```
+
+Do not run `npm run seed` against MySQL: it is deliberately blocked by the application. Provide secrets through the protected service environment/instance role, not source files.
+
+### 10. Deployment status and AWS verification
+
+The following AWS resource state was described in earlier project documentation. This implementation session did not access AWS, EC2, RDS, S3, Lambda, API Gateway, or CloudWatch, so these details have not been independently re-verified:
 
 - S3 bucket `campusnav-floorplans-rvu-2026-716716271138-ap-south-1-an` exists and is in `ap-south-1`.
 - Public S3 access is blocked.

@@ -20,7 +20,7 @@ function generateBlockFloors(blockId, blockName, blockCode, baseOutdoorNodeId) {
       block_id: blockId,
       floor_number: 0,
       name: `${blockName} - Ground Floor (G)`,
-      map_image_url: `/assets/maps/${blockId}-g.svg`,
+      map_image_url: '',
       width: 1000,
       height: 650
     },
@@ -29,7 +29,7 @@ function generateBlockFloors(blockId, blockName, blockCode, baseOutdoorNodeId) {
       block_id: blockId,
       floor_number: 1,
       name: `${blockName} - 1st Floor`,
-      map_image_url: `/assets/maps/${blockId}-1.svg`,
+      map_image_url: '',
       width: 1000,
       height: 650
     },
@@ -38,7 +38,7 @@ function generateBlockFloors(blockId, blockName, blockCode, baseOutdoorNodeId) {
       block_id: blockId,
       floor_number: 2,
       name: `${blockName} - 2nd Floor (Labs)`,
-      map_image_url: `/assets/maps/${blockId}-2.svg`,
+      map_image_url: '',
       width: 1000,
       height: 650
     },
@@ -47,7 +47,7 @@ function generateBlockFloors(blockId, blockName, blockCode, baseOutdoorNodeId) {
       block_id: blockId,
       floor_number: 3,
       name: `${blockName} - 3rd Floor (Advanced Labs)`,
-      map_image_url: `/assets/maps/${blockId}-3.svg`,
+      map_image_url: '',
       width: 1000,
       height: 650
     }
@@ -878,6 +878,10 @@ const initialData = {
 };
 
 async function seedDatabase() {
+  const configuredDbType = process.env.DB_TYPE || (process.env.DB_HOST ? 'mysql' : 'local');
+  if (db.type === 'mysql' || configuredDbType === 'mysql') {
+    throw new Error('The seed script is disabled for MySQL to protect existing campus records. Provision and verify a new empty database manually before any initial import.');
+  }
   console.log('[Seed] Seeding RV University Bengaluru Master Campus Data...');
   await db.resetAll(initialData);
   console.log(`[Seed] Successfully seeded:

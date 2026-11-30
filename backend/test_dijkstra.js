@@ -44,6 +44,23 @@ async function test() {
   assert.deepStrictEqual(astar.pathNodeIds, ['s', 'b', 't']);
   console.log(`A* found the same valid cost (${astar.totalCost}) while avoiding the blocked edge.`);
 
+  const emergencyEdges = [
+    { id: 's-lift', source_node_id: 's', target_node_id: 'a', weight: 1, type: 'lift', bidirectional: true },
+    { id: 'a-exit', source_node_id: 'a', target_node_id: 't', weight: 1, type: 'corridor', bidirectional: true },
+    { id: 's-stairs', source_node_id: 's', target_node_id: 'b', weight: 2, type: 'staircase', bidirectional: true },
+    { id: 'b-exit', source_node_id: 'b', target_node_id: 't', weight: 2, type: 'corridor', bidirectional: true }
+  ];
+  for (const algorithm of ['dijkstra', 'astar']) {
+    const evacuation = findShortestPath(fixtureNodes, emergencyEdges, 's', 't', {
+      algorithm,
+      avoidEdgeTypes: ['lift']
+    });
+    assert.strictEqual(evacuation.success, true, evacuation.error);
+    assert.ok(evacuation.pathEdges.every(edge => edge.type !== 'lift'));
+    assert.deepStrictEqual(evacuation.pathNodeIds, ['s', 'b', 't']);
+  }
+  console.log('Emergency routing avoids lift edges for Dijkstra and A*.');
+
   console.log('\n--- Nearby facility lookup ---');
   const facilities = findNearbyFacilities(nodes, edges, sourceId);
   assert.strictEqual(facilities.success, true);

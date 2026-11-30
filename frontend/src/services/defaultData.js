@@ -80,7 +80,7 @@ export const defaultFloors = [
     "block_id": "block-a",
     "floor_number": 0,
     "name": "A Block - Ground Floor (G)",
-    "map_image_url": "/assets/maps/block-a-g.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -89,7 +89,7 @@ export const defaultFloors = [
     "block_id": "block-a",
     "floor_number": 1,
     "name": "A Block - 1st Floor",
-    "map_image_url": "/assets/maps/block-a-1.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -98,7 +98,7 @@ export const defaultFloors = [
     "block_id": "block-a",
     "floor_number": 2,
     "name": "A Block - 2nd Floor (Labs)",
-    "map_image_url": "/assets/maps/block-a-2.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -107,7 +107,7 @@ export const defaultFloors = [
     "block_id": "block-a",
     "floor_number": 3,
     "name": "A Block - 3rd Floor (Advanced Labs)",
-    "map_image_url": "/assets/maps/block-a-3.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -116,7 +116,7 @@ export const defaultFloors = [
     "block_id": "block-b",
     "floor_number": 0,
     "name": "B Block - Ground Floor (G)",
-    "map_image_url": "/assets/maps/block-b-g.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -125,7 +125,7 @@ export const defaultFloors = [
     "block_id": "block-b",
     "floor_number": 1,
     "name": "B Block - 1st Floor",
-    "map_image_url": "/assets/maps/block-b-1.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -134,7 +134,7 @@ export const defaultFloors = [
     "block_id": "block-b",
     "floor_number": 2,
     "name": "B Block - 2nd Floor (Labs)",
-    "map_image_url": "/assets/maps/block-b-2.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -143,7 +143,7 @@ export const defaultFloors = [
     "block_id": "block-b",
     "floor_number": 3,
     "name": "B Block - 3rd Floor (Advanced Labs)",
-    "map_image_url": "/assets/maps/block-b-3.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -152,7 +152,7 @@ export const defaultFloors = [
     "block_id": "block-c",
     "floor_number": 0,
     "name": "C Block - Ground Floor (G)",
-    "map_image_url": "/assets/maps/block-c-g.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -161,7 +161,7 @@ export const defaultFloors = [
     "block_id": "block-c",
     "floor_number": 1,
     "name": "C Block - 1st Floor",
-    "map_image_url": "/assets/maps/block-c-1.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -170,7 +170,7 @@ export const defaultFloors = [
     "block_id": "block-c",
     "floor_number": 2,
     "name": "C Block - 2nd Floor (Labs)",
-    "map_image_url": "/assets/maps/block-c-2.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -179,7 +179,7 @@ export const defaultFloors = [
     "block_id": "block-c",
     "floor_number": 3,
     "name": "C Block - 3rd Floor (Advanced Labs)",
-    "map_image_url": "/assets/maps/block-c-3.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -188,7 +188,7 @@ export const defaultFloors = [
     "block_id": "block-d",
     "floor_number": 0,
     "name": "D Block - Ground Floor (G)",
-    "map_image_url": "/assets/maps/block-d-g.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -197,7 +197,7 @@ export const defaultFloors = [
     "block_id": "block-d",
     "floor_number": 1,
     "name": "D Block - 1st Floor",
-    "map_image_url": "/assets/maps/block-d-1.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -206,7 +206,7 @@ export const defaultFloors = [
     "block_id": "block-d",
     "floor_number": 2,
     "name": "D Block - 2nd Floor (Labs)",
-    "map_image_url": "/assets/maps/block-d-2.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -215,7 +215,7 @@ export const defaultFloors = [
     "block_id": "block-d",
     "floor_number": 3,
     "name": "D Block - 3rd Floor (Advanced Labs)",
-    "map_image_url": "/assets/maps/block-d-3.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -224,7 +224,7 @@ export const defaultFloors = [
     "block_id": "block-f",
     "floor_number": 0,
     "name": "F Block - Ground Floor (G)",
-    "map_image_url": "/assets/maps/block-f-g.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -233,7 +233,7 @@ export const defaultFloors = [
     "block_id": "block-f",
     "floor_number": 1,
     "name": "F Block - 1st Floor",
-    "map_image_url": "/assets/maps/block-f-1.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -242,7 +242,7 @@ export const defaultFloors = [
     "block_id": "block-f",
     "floor_number": 2,
     "name": "F Block - 2nd Floor (Labs)",
-    "map_image_url": "/assets/maps/block-f-2.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   },
@@ -251,7 +251,7 @@ export const defaultFloors = [
     "block_id": "block-f",
     "floor_number": 3,
     "name": "F Block - 3rd Floor (Advanced Labs)",
-    "map_image_url": "/assets/maps/block-f-3.svg",
+    "map_image_url": "",
     "width": 1000,
     "height": 650
   }
@@ -4233,7 +4233,7 @@ export const defaultEdges = [
   }
 ];
 
-export function clientDijkstra(nodes, edges, sourceId, destinationId, accessible = false, algorithm = 'dijkstra') {
+export function clientDijkstra(nodes, edges, sourceId, destinationId, accessible = false, algorithm = 'dijkstra', options = {}) {
   const adj = new Map();
   const nodeMap = new Map();
   const unavailableNodeIds = new Set(nodes.filter(n =>
@@ -4248,6 +4248,7 @@ export function clientDijkstra(nodes, edges, sourceId, destinationId, accessible
 
   for (const edge of edges) {
     if (edge.is_blocked === true || edge.is_blocked === 1 || edge.is_blocked === '1' ||
+        (options.avoidEdgeTypes || []).includes(edge.type) ||
         unavailableNodeIds.has(edge.source_node_id) || unavailableNodeIds.has(edge.target_node_id)) {
       continue;
     }
@@ -4333,12 +4334,13 @@ export function clientDijkstra(nodes, edges, sourceId, destinationId, accessible
     }
 
     if (curr === null || minD === Infinity || curr === destinationId) break;
+    const currentCost = dist.get(curr);
     unvisited.delete(curr);
 
     const neighbors = adj.get(curr) || [];
     for (const nb of neighbors) {
       if (!unvisited.has(nb.targetId)) continue;
-      const alt = minD + nb.weight;
+      const alt = currentCost + nb.weight;
       if (alt < dist.get(nb.targetId)) {
         dist.set(nb.targetId, alt);
         rawDist.set(nb.targetId, (rawDist.get(curr) || 0) + nb.rawWeight);

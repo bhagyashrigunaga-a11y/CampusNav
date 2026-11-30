@@ -43,12 +43,23 @@ CREATE TABLE IF NOT EXISTS nodes (
     type ENUM('room', 'corridor_junction', 'entrance', 'staircase', 'lift', 'ramp', 'facility') NOT NULL DEFAULT 'room',
     facility_type ENUM('canteen', 'library', 'washroom', 'emergency_exit', 'drinking_water', 'medical_room') NULL,
     description TEXT,
+    assembly_zone VARCHAR(150) NULL,
     is_accessible TINYINT(1) DEFAULT 1,
     is_available TINYINT(1) NOT NULL DEFAULT 1,
     availability_status ENUM('available', 'occupied', 'reserved', 'unavailable', 'unknown') NOT NULL DEFAULT 'unknown',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (block_id) REFERENCES blocks(id) ON DELETE CASCADE,
     FOREIGN KEY (floor_id) REFERENCES floors(id) ON DELETE CASCADE
+);
+
+-- Public hotline records are maintained by authenticated campus administrators.
+CREATE TABLE IF NOT EXISTS emergency_hotlines (
+    id VARCHAR(50) PRIMARY KEY,
+    name VARCHAR(120) NOT NULL,
+    phone VARCHAR(40) NOT NULL,
+    description VARCHAR(255) NOT NULL DEFAULT '',
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
 -- 4. Campus Graph Edges (Corridors, Staircases, Lifts, Ramps)
@@ -89,7 +100,20 @@ CREATE TABLE IF NOT EXISTS faculty (
     FOREIGN KEY (office_node_id) REFERENCES nodes(id) ON DELETE SET NULL
 );
 
--- 7. Route & Search Analytics (Logged for CloudWatch & Admin Dashboard)
+-- 7. Printed QR labels can represent a verified building, floor, or graph node.
+CREATE TABLE IF NOT EXISTS qr_locations (
+    id VARCHAR(100) PRIMARY KEY,
+    location_type ENUM('block', 'floor', 'node') NOT NULL,
+    location_id VARCHAR(50) NOT NULL,
+    node_id VARCHAR(50) NOT NULL,
+    label VARCHAR(120) NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_qr_location (location_type, location_id),
+    INDEX idx_qr_node (node_id),
+    FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
+);
+
+-- 8. Route & Search Analytics (Logged for CloudWatch & Admin Dashboard)
 CREATE TABLE IF NOT EXISTS analytics (
     id VARCHAR(50) PRIMARY KEY,
     event_type VARCHAR(50) NOT NULL,

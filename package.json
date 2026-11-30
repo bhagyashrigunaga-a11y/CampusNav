@@ -2,6 +2,10 @@
   "name": "campusnav-project",
   "version": "1.0.0",
   "description": "CampusNav: Cloud-Based Smart Indoor Campus Navigation and Facility Locator Using AWS (RV University)",
+  "engines": {
+    "node": ">=24 <25",
+    "npm": ">=10"
+  },
   "scripts": {
     "start": "node backend/src/server.js",
     "seed": "node backend/src/models/seed.js",

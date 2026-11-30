@@ -84,7 +84,7 @@ class MinPriorityQueue {
  * @param {Boolean} accessible 
  * @param {Number} penaltyM 
  */
-function buildAdjacencyList(nodes, edges, accessible = false, penaltyM = 10000) {
+function buildAdjacencyList(nodes, edges, accessible = false, penaltyM = 10000, avoidEdgeTypes = []) {
   const adj = new Map();
   const nodeMap = new Map();
   const unavailableNodeIds = new Set(
@@ -101,6 +101,7 @@ function buildAdjacencyList(nodes, edges, accessible = false, penaltyM = 10000) 
 
   for (const edge of edges) {
     if (edge.is_blocked === true || edge.is_blocked === 1 ||
+        avoidEdgeTypes.includes(edge.type) ||
         unavailableNodeIds.has(edge.source_node_id) || unavailableNodeIds.has(edge.target_node_id)) {
       continue;
     }
@@ -149,7 +150,7 @@ function buildAdjacencyList(nodes, edges, accessible = false, penaltyM = 10000) 
  * Complexity: O((|V| + |E|) log |V|)
  */
 function findShortestPath(nodes, edges, sourceId, destinationId, options = {}) {
-  const { accessible = false, penaltyM = 10000, algorithm = 'dijkstra' } = options;
+  const { accessible = false, penaltyM = 10000, algorithm = 'dijkstra', avoidEdgeTypes = [] } = options;
   const routeAlgorithm = algorithm === 'astar' ? 'astar' : 'dijkstra';
 
   if (sourceId === destinationId) {
@@ -175,7 +176,7 @@ function findShortestPath(nodes, edges, sourceId, destinationId, options = {}) {
     };
   }
 
-  const { adj, nodeMap } = buildAdjacencyList(nodes, edges, accessible, penaltyM);
+  const { adj, nodeMap } = buildAdjacencyList(nodes, edges, accessible, penaltyM, avoidEdgeTypes);
 
   if (!nodeMap.has(sourceId) || !nodeMap.has(destinationId)) {
     return {

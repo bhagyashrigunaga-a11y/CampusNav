@@ -3,7 +3,14 @@ import { Camera, X } from 'lucide-react';
 
 export default function QrLocationScanner({ nodes, onLocationSelected, onClose }) {
   const videoRef = useRef(null);
+  const onLocationSelectedRef = useRef(onLocationSelected);
+  const onCloseRef = useRef(onClose);
   const [message, setMessage] = useState('Starting camera…');
+
+  useEffect(() => {
+    onLocationSelectedRef.current = onLocationSelected;
+    onCloseRef.current = onClose;
+  }, [onLocationSelected, onClose]);
 
   useEffect(() => {
     let cancelled = false;
@@ -25,11 +32,14 @@ export default function QrLocationScanner({ nodes, onLocationSelected, onClose }
         const codes = await detector.detect(videoRef.current);
         if (cancelled) return;
         if (codes.length > 0) {
-          const match = codes[0].rawValue.match(/^CAMPUSNAV:LOCATION:(.+)$/);
-          const node = match && nodes.find(candidate => candidate.id === match[1]);
+          const value = codes[0].rawValue.trim();
+          const legacyMatch = value.match(/^CAMPUSNAV:LOCATION:([a-zA-Z0-9._-]{1,100})$/);
+          const managedMatch = value.match(/^CAMPUSNAV:QR:[a-zA-Z0-9._-]{1,100}:([a-zA-Z0-9._-]{1,100})$/);
+          const nodeId = legacyMatch?.[1] || managedMatch?.[1];
+          const node = nodeId && nodes.find(candidate => candidate.id === nodeId);
           if (node) {
-            onLocationSelected(node.id);
-            onClose();
+            onLocationSelectedRef.current(node.id);
+            onCloseRef.current();
             return;
           }
           setMessage('QR code is not a recognized CampusNav location. Try another label or select a location manually.');
@@ -62,7 +72,11 @@ export default function QrLocationScanner({ nodes, onLocationSelected, onClose }
         setMessage('Point the camera at a CampusNav location QR code.');
         scan(detector);
       } catch (error) {
-        if (!cancelled) setMessage('Unable to start QR scanning. Allow camera access or select a location manually.');
+        if (!cancelled) {
+          setMessage(error?.name === 'NotAllowedError'
+            ? 'Camera permission was denied. Allow camera access in browser settings or select a location manually.'
+            : 'Unable to start QR scanning. Check camera access or select a location manually.');
+        }
       }
     };
 
@@ -71,7 +85,7 @@ export default function QrLocationScanner({ nodes, onLocationSelected, onClose }
       cancelled = true;
       stopCamera();
     };
-  }, [nodes, onLocationSelected, onClose]);
+  }, [nodes]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4">

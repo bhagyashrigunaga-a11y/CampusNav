@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Navbar from './components/Navbar';
 import CampusMap from './components/CampusMap';
 import RouteSearchPanel from './components/RouteSearchPanel';
@@ -12,11 +12,15 @@ import AdminDashboard from './components/AdminDashboard';
 import AdminLoginDialog from './components/AdminLoginDialog';
 
 import { 
+  fetchBlocks,
   fetchFloors, 
   fetchNodes, 
   fetchEdges, 
   calculateRoute, 
+  fetchEmergencyHotlines,
   findNearbyFacilities,
+  getOfflineDataStatus,
+  saveCampusOffline,
   adminLogin,
   adminLogout,
   adminCheckSession
@@ -34,17 +38,22 @@ import {
 } from 'lucide-react';
 
 export default function App() {
+  const [blocks, setBlocks] = useState([]);
   const [floors, setFloors] = useState([]);
   const [nodes, setNodes] = useState([]);
   const [edges, setEdges] = useState([]);
-  const [currentFloorId, setCurrentFloorId] = useState('floor-campus');
+  const [currentFloorId, setCurrentFloorId] = useState(null);
   
   // Navigation states
   const [startNodeId, setStartNodeId] = useState('out-node-gate'); // Main Campus Gate
+  const [currentLocationId, setCurrentLocationId] = useState('out-node-gate');
   const [destNodeId, setDestNodeId] = useState('block-c-2-cslab'); // C Block CS Lab 201
   const [accessibleMode, setAccessibleMode] = useState(false);
   const [routeAlgorithm, setRouteAlgorithm] = useState('dijkstra');
+  const [avoidLiftRoute, setAvoidLiftRoute] = useState(false);
   const [activeRoute, setActiveRoute] = useState(null);
+  const [activeEmergencyRoute, setActiveEmergencyRoute] = useState(false);
+  const activeEmergencyRouteRef = useRef(false);
   const [activeInstructionIndex, setActiveInstructionIndex] = useState(0);
   const [accessibleAlternative, setAccessibleAlternative] = useState(null);
   
@@ -61,33 +70,89 @@ export default function App() {
   const [errorMessage, setErrorMessage] = useState(null);
   const [isAdminLoginOpen, setIsAdminLoginOpen] = useState(false);
   const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(false);
+  const [isOnline, setIsOnline] = useState(() => navigator.onLine);
+  const [offlineDataStatus, setOfflineDataStatus] = useState(null);
+  const [emergencyHotlines, setEmergencyHotlines] = useState([]);
+  const [hotlinesError, setHotlinesError] = useState('');
 
-  useEffect(() => {
-    loadCampusData();
-    if (localStorage.getItem('campusnav-admin-token')) {
-      adminCheckSession()
-        .then(() => setIsAdminAuthenticated(true))
-        .catch(() => setIsAdminAuthenticated(false));
+useEffect(() => {
+  loadCampusData();
+  getOfflineDataStatus().then(setOfflineDataStatus);
+
+  fetchEmergencyHotlines()
+    .then(data => {
+      setEmergencyHotlines(data);
+      setHotlinesError('');
+    })
+    .catch(error => {
+      setHotlinesError(error.message || 'Emergency hotline directory is unavailable.');
+    });
+
+  const handleOnline = async () => {
+    setIsOnline(true);
+    try {
+      await saveCampusOffline();
+      setOfflineDataStatus(await getOfflineDataStatus());
+      await loadCampusData();
+
+      const hotlines = await fetchEmergencyHotlines();
+      setEmergencyHotlines(hotlines);
+      setHotlinesError('');
+    } catch (error) {
+      console.error('[Offline] Could not refresh the campus snapshot after reconnecting.', error);
     }
-  }, []);
+  };
+
+  const handleOffline = () => {
+    setIsOnline(false);
+    getOfflineDataStatus().then(setOfflineDataStatus);
+  };
+
+  window.addEventListener('online', handleOnline);
+  window.addEventListener('offline', handleOffline);
+
+  if (localStorage.getItem('campusnav-admin-token')) {
+    adminCheckSession()
+      .then(() => setIsAdminAuthenticated(true))
+      .catch(() => setIsAdminAuthenticated(false));
+  }
+
+  return () => {
+    window.removeEventListener('online', handleOnline);
+    window.removeEventListener('offline', handleOffline);
+  };
+}, []);
+
+// Keep manually selected starting locations in sync
+useEffect(() => {
+  setCurrentLocationId(startNodeId);
+}, [startNodeId]);
 
   const loadCampusData = async () => {
     try {
       setIsLoading(true);
-      const [floorsData, nodesData, edgesData] = await Promise.all([
+      const [blocksData, floorsData, nodesData, edgesData] = await Promise.all([
+        fetchBlocks(),
         fetchFloors(),
         fetchNodes(),
         fetchEdges()
       ]);
+      setBlocks(blocksData);
       setFloors(floorsData);
       setNodes(nodesData);
       setEdges(edgesData);
-      if (floorsData.length > 0 && !currentFloorId) {
-        setCurrentFloorId(floorsData[0].id);
-      }
-      if (activeRoute && startNodeId && destNodeId) {
+      const campusOverview = floorsData.find(floor =>
+        /campus.*master.*overview/i.test(floor.name || '')
+      );
+      const fallbackFloorId = campusOverview?.id || floorsData[0]?.id || null;
+      setCurrentFloorId(currentId =>
+        currentId === null || floorsData.some(floor => floor.id === currentId)
+          ? currentId || fallbackFloorId
+          : fallbackFloorId
+      );
+      if (activeRoute && startNodeId && destNodeId && !activeEmergencyRouteRef.current) {
         try {
-          const routeData = await calculateRoute(startNodeId, destNodeId, accessibleMode, routeAlgorithm);
+          const routeData = await calculateRoute(startNodeId, destNodeId, accessibleMode, routeAlgorithm, avoidLiftRoute);
           setActiveRoute(routeData.route);
           setAccessibleAlternative(routeData.accessibleAlternative);
         } catch (routeError) {
@@ -98,7 +163,7 @@ export default function App() {
       }
       
       // Auto-calculate initial demo route (Main Gate to C Block CS Lab)
-      if (!activeRoute) {
+      if (!activeRoute && !activeEmergencyRouteRef.current) {
         setTimeout(() => {
           handleCalculateRoute(false, 'out-node-gate', 'block-c-2-cslab');
         }, 150);
@@ -110,14 +175,22 @@ export default function App() {
     }
   };
 
-  const handleCalculateRoute = async (isAccessible = accessibleMode, srcId = startNodeId, dstId = destNodeId) => {
+  const handleCalculateRoute = async (
+    isAccessible = accessibleMode,
+    srcId = startNodeId,
+    dstId = destNodeId,
+    avoidLift = false
+  ) => {
     if (!srcId || !dstId) return;
     try {
       setIsLoading(true);
       setErrorMessage(null);
-      const data = await calculateRoute(srcId, dstId, isAccessible, routeAlgorithm);
+      const data = await calculateRoute(srcId, dstId, isAccessible, routeAlgorithm, avoidLift);
       setActiveRoute(data.route);
+      setActiveEmergencyRoute(false);
+      activeEmergencyRouteRef.current = false;
       setAccessibleAlternative(data.accessibleAlternative);
+      setAvoidLiftRoute(avoidLift);
 
       // Auto switch to starting floor if needed
       const startNode = nodes.find(n => n.id === srcId);
@@ -127,6 +200,8 @@ export default function App() {
     } catch (err) {
       setErrorMessage(err.message || 'Route calculation failed');
       setActiveRoute(null);
+      setActiveEmergencyRoute(false);
+      activeEmergencyRouteRef.current = false;
     } finally {
       setIsLoading(false);
     }
@@ -134,14 +209,19 @@ export default function App() {
 
   const handleClearRoute = () => {
     setActiveRoute(null);
+    setActiveEmergencyRoute(false);
+    activeEmergencyRouteRef.current = false;
     setAccessibleAlternative(null);
   };
 
   // Triggers Route Demo from Main Gate to C Block CS Lab
   const handleRunPaperDemo = () => {
+    setAvoidLiftRoute(false);
+    setActiveEmergencyRoute(false);
+    activeEmergencyRouteRef.current = false;
     setStartNodeId('out-node-gate');
     setDestNodeId('block-c-2-cslab');
-    setCurrentFloorId('floor-campus');
+    setCurrentFloorId(null);
     setActiveSidebarTab('route');
     setActiveAppTab('map');
     handleCalculateRoute(accessibleMode, 'out-node-gate', 'block-c-2-cslab');
@@ -172,13 +252,31 @@ export default function App() {
     }, 100);
   };
 
-  const handleTriggerEvacuation = (fromRoomId, toExitId) => {
+  const handleTriggerEvacuation = (fromRoomId, selectedExitRoute) => {
+    const route = selectedExitRoute?.route;
+    const routeNodes = route?.pathNodes || [];
+    if (!route?.success || routeNodes.length < 2 ||
+        routeNodes[0].id !== fromRoomId ||
+        routeNodes[routeNodes.length - 1].id !== selectedExitRoute.exit?.id) {
+      setErrorMessage('The selected evacuation route is incomplete or does not match the selected location and verified exit.');
+      return;
+    }
+
+    const toExitId = selectedExitRoute.exit.id;
     setStartNodeId(fromRoomId);
     setDestNodeId(toExitId);
+    setAccessibleMode(false);
+    setRouteAlgorithm('dijkstra');
+    setAvoidLiftRoute(true);
+    setAccessibleAlternative(null);
+    setActiveRoute(route);
+    setActiveEmergencyRoute(true);
+    activeEmergencyRouteRef.current = true;
+    setActiveInstructionIndex(0);
+    setErrorMessage(null);
+    setActiveSidebarTab('route');
+    setCurrentFloorId(routeNodes[0].floor_id);
     setActiveAppTab('map');
-    setTimeout(() => {
-      handleCalculateRoute(false, fromRoomId, toExitId);
-    }, 100);
   };
 
   const handleAdminLogin = async (username, password) => {
@@ -217,8 +315,23 @@ export default function App() {
         onAdminLogout={handleAdminLogout}
       />
 
+      <div className={`flex items-center justify-between gap-2 px-4 py-1.5 text-[11px] ${
+        isOnline ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-900'
+      }`}>
+        <span role="status" className="font-semibold">
+          {isOnline ? 'Online · Campus data refreshes when available.' : 'Offline · Using saved campus data or bundled data.'}
+        </span>
+        {!isOnline && (
+          <span className={offlineDataStatus?.stale ? 'font-bold text-rose-700' : ''}>
+            {offlineDataStatus
+              ? `Snapshot ${offlineDataStatus.stale ? 'may be outdated · ' : ''}${new Date(offlineDataStatus.savedAt).toLocaleDateString()}`
+              : 'No offline snapshot saved yet; bundled data may be incomplete.'}
+          </span>
+        )}
+      </div>
+
       {/* Primary Academic View Tabs */}
-      <div className="bg-white border-b border-slate-200/90 shadow-sm sticky top-16 z-30">
+      <div className="sticky top-24 z-30 border-b border-slate-200/90 bg-white shadow-sm">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center space-x-1 sm:space-x-2 overflow-x-auto py-2 text-xs font-semibold scrollbar-none">
             
@@ -322,11 +435,11 @@ export default function App() {
         <>
           {/* VIEW 1: Interactive Campus Map & Route Finder */}
           {activeAppTab === 'map' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                
+<div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start lg:h-[calc(100vh-190px)] lg:min-h-0">
+
                 {/* Left Sidebar: Controls & Turn-by-Turn */}
-                <div className="lg:col-span-5 xl:col-span-4 flex flex-col space-y-4 order-2 lg:order-1">
-                  
+<div className="lg:col-span-5 xl:col-span-4 flex flex-col space-y-4 order-2 lg:order-1 lg:h-full lg:overflow-y-auto lg:overscroll-contain lg:pr-2">
+
                   {/* Tab Selector: Route Search vs Facility Locator */}
                   <div className="flex bg-slate-200/80 p-1 rounded-xl text-xs font-semibold">
                     <button
@@ -398,15 +511,19 @@ export default function App() {
                 </div>
 
                 {/* Right Map Canvas Area */}
-                <div className="lg:col-span-7 xl:col-span-8 order-1 lg:order-2">
-                  <CampusMap
+<div className="lg:col-span-7 xl:col-span-8 order-1 lg:order-2 lg:sticky lg:top-[190px] lg:self-start">
+                    <CampusMap
+                    blocks={blocks}
                     floors={floors}
                     currentFloorId={currentFloorId}
                     setCurrentFloorId={setCurrentFloorId}
                     nodes={nodes}
                     edges={edges}
                     activeRoute={activeRoute}
+                    emergencyMode={activeEmergencyRoute}
+                    onReturnToEmergency={() => setActiveAppTab('evacuation')}
                     currentInstructionIndex={activeInstructionIndex}
+                    onLocationUpdate={setCurrentLocationId}
                     startNodeId={startNodeId}
                     setStartNodeId={setStartNodeId}
                     destNodeId={destNodeId}
@@ -429,8 +546,9 @@ export default function App() {
             {activeAppTab === 'evacuation' && (
               <EmergencyEvacuationView
                 nodes={nodes}
-                edges={edges}
-                currentStartId={startNodeId}
+currentStartId={currentLocationId}
+                hotlines={emergencyHotlines}
+                hotlinesError={hotlinesError}
                 onTriggerEvacuation={handleTriggerEvacuation}
               />
             )}
@@ -461,6 +579,7 @@ export default function App() {
 
           {activeAppTab === 'admin' && isAdminAuthenticated && (
             <AdminDashboard
+              blocks={blocks}
               floors={floors}
               nodes={nodes}
               edges={edges}

@@ -22,22 +22,18 @@ import {
 } from 'lucide-react';
 import { saveCampusOffline } from '../services/api';
 
-const ACADEMIC_BLOCKS = [
-  { id: 'block-c', name: 'C Block (SoCSE)', code: 'BLK-C' },
-  { id: 'block-a', name: 'A Block', code: 'BLK-A' },
-  { id: 'block-b', name: 'B Block', code: 'BLK-B' },
-  { id: 'block-d', name: 'D Block', code: 'BLK-D' },
-  { id: 'block-f', name: 'F Block', code: 'BLK-F' }
-];
-
 export default function CampusMap({
+  blocks = [],
   floors = [],
   currentFloorId,
   setCurrentFloorId,
   nodes = [],
   edges = [],
   activeRoute = null,
+  emergencyMode = false,
+   onReturnToEmergency,
   currentInstructionIndex = 0,
+  onLocationUpdate,
   startNodeId,
   setStartNodeId,
   destNodeId,
@@ -53,14 +49,18 @@ export default function CampusMap({
   const [isSavingOffline, setIsSavingOffline] = useState(false);
   const [offlineMessage, setOfflineMessage] = useState('');
   const [mapImageStates, setMapImageStates] = useState({});
-
-  // Active view: 'campus' (Master RVU Map) or block ID like 'block-c', 'block-a', etc.
-  const isViewingCampusMaster = currentFloorId === 'floor-campus';
+  const [selectionMessage, setSelectionMessage] = useState('');
 
   // Current active block for indoor view
   const currentFloorObj = floors.find(f => f.id === currentFloorId);
-  const activeBlockId = currentFloorObj?.block_id?.startsWith('block-') ? currentFloorObj.block_id : 'block-c';
-  const floorPlanUrl = currentFloorObj?.map_image_url;
+  const campusOverviewFloor = floors.find(floor =>
+    /campus.*master.*overview/i.test(floor.name || '')
+  );
+  const isViewingCampusMaster = !currentFloorObj || currentFloorObj.id === campusOverviewFloor?.id;
+  const activeBlockId = isViewingCampusMaster ? null : currentFloorObj?.block_id;
+  const floorPlanUrl = isViewingCampusMaster
+    ? campusOverviewFloor?.map_image_url || '/assets/maps/rvu_campus_map.jpg'
+    : currentFloorObj?.map_image_url;
   const mapImageStatus = floorPlanUrl
     ? mapImageStates[floorPlanUrl] || 'loading'
     : 'idle';
@@ -69,55 +69,149 @@ export default function CampusMap({
     setMapImageStates(current => ({ ...current, [floorPlanUrl]: status }));
   };
 
+  useEffect(() => {
+    setSelectedNode(null);
+    setSelectionMessage('');
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, [currentFloorId]);
+
+  useEffect(() => {
+  if (emergencyMode && activeRoute?.pathNodes?.length) {
+    setEmergencyStepIndex(0);
+
+    const firstNode = activeRoute.pathNodes[0];
+
+    if (firstNode.floor_id && firstNode.floor_id !== currentFloorId) {
+      setCurrentFloorId(firstNode.floor_id);
+    }
+
+    onLocationUpdate?.(firstNode.id);
+  } else {
+    setEmergencyStepIndex(0);
+  }
+}, [emergencyMode, activeRoute]);
+
   // Simulation states
   const [isSimulating, setIsSimulating] = useState(false);
   const [simStep, setSimStep] = useState(0);
+  const [emergencyStepIndex, setEmergencyStepIndex] = useState(0);
 
   const containerRef = useRef(null);
   const masterScaleX = 1024 / 1000;
   const masterScaleY = 682 / 950;
+  const mapWidth = isViewingCampusMaster ? 1024 : Number(currentFloorObj?.width) || 1000;
+  const mapHeight = isViewingCampusMaster ? 682 : Number(currentFloorObj?.height) || 650;
 
   // Simulation loop
+
+  // Simulation loop and current-location tracking
   useEffect(() => {
     let timer = null;
+
+    if (emergencyMode) {
+      setIsSimulating(false);
+    }
+
     if (isSimulating && activeRoute?.pathNodes?.length > 1) {
       timer = setInterval(() => {
         setSimStep(prev => {
           const next = prev + 1;
-          if (next >= activeRoute.pathNodes.length) {
+          const routeNodes = activeRoute.pathNodes;
+
+          if (next >= routeNodes.length) {
+            const finalNode = routeNodes[routeNodes.length - 1];
+
+            if (finalNode) {
+              onLocationUpdate?.(finalNode.id);
+
+              if (finalNode.floor_id !== currentFloorId) {
+                setCurrentFloorId(finalNode.floor_id);
+              }
+            }
+
             setIsSimulating(false);
             return 0;
           }
-          const nextNode = activeRoute.pathNodes[next];
-          if (nextNode && nextNode.floor_id !== currentFloorId) {
-            setCurrentFloorId(nextNode.floor_id);
+
+          const nextNode = routeNodes[next];
+
+          if (nextNode) {
+            onLocationUpdate?.(nextNode.id);
+
+            if (nextNode.floor_id !== currentFloorId) {
+              setCurrentFloorId(nextNode.floor_id);
+            }
           }
+
           return next;
         });
       }, 1500);
     }
+
     return () => {
       if (timer) clearInterval(timer);
     };
-  }, [isSimulating, activeRoute, currentFloorId, setCurrentFloorId]);
+  }, [
+    isSimulating,
+    activeRoute,
+    currentFloorId,
+    setCurrentFloorId,
+    emergencyMode,
+    onLocationUpdate
+  ]);
+
 
   const handleStartSimulation = () => {
     if (!activeRoute?.pathNodes || activeRoute.pathNodes.length < 2) return;
+
     setSimStep(0);
+
     const firstNode = activeRoute.pathNodes[0];
+
+    onLocationUpdate?.(firstNode.id);
+
     if (firstNode.floor_id !== currentFloorId) {
       setCurrentFloorId(firstNode.floor_id);
     }
+
     setIsSimulating(true);
   };
+  
 
   const handleStopSimulation = () => {
     setIsSimulating(false);
     setSimStep(0);
   };
 
-  // Filter nodes & edges for current floor
-  const currentFloorNodes = nodes.filter(n => n.floor_id === currentFloorId);
+  const handleEmergencyStepChange = (nextIndex) => {
+  const routeNodes = activeRoute?.pathNodes || [];
+
+  if (!emergencyMode || routeNodes.length === 0) return;
+
+  const safeIndex = Math.max(
+    0,
+    Math.min(nextIndex, routeNodes.length - 1)
+  );
+
+  const nextNode = routeNodes[safeIndex];
+
+  setEmergencyStepIndex(safeIndex);
+
+  if (nextNode.floor_id && nextNode.floor_id !== currentFloorId) {
+    setCurrentFloorId(nextNode.floor_id);
+  }
+
+  onLocationUpdate?.(nextNode.id);
+};
+
+  // Keep markers and graph overlays scoped to the active floor and block.
+  const currentFloorNodes = isViewingCampusMaster
+    ? nodes.filter(n => campusOverviewFloor && n.floor_id === campusOverviewFloor.id)
+    : nodes.filter(n =>
+      n.floor_id === currentFloorId &&
+      n.block_id === activeBlockId
+    );
   const currentFloorNodeIds = new Set(currentFloorNodes.map(n => n.id));
 
   const currentFloorEdges = edges.filter(e => 
@@ -133,7 +227,13 @@ export default function CampusMap({
     for (let i = 0; i < pathNodes.length - 1; i++) {
       const u = pathNodes[i];
       const v = pathNodes[i + 1];
-      if (u.floor_id === currentFloorId && v.floor_id === currentFloorId) {
+      const sameSelectedMap = isViewingCampusMaster
+        ? u.floor_id === campusOverviewFloor?.id && v.floor_id === campusOverviewFloor?.id
+        : u.floor_id === currentFloorId &&
+          v.floor_id === currentFloorId &&
+          u.block_id === activeBlockId &&
+          v.block_id === activeBlockId;
+      if (sameSelectedMap) {
         currentFloorPathSegments.push({ from: u, to: v, index: i });
       }
     }
@@ -156,7 +256,10 @@ export default function CampusMap({
     setOfflineMessage('');
     try {
       const saved = await saveCampusOffline();
-      setOfflineMessage(`Saved campus map and ${saved.cachedLocationCount} locations for offline use.`);
+      const floorPlanStatus = saved.unavailableFloorPlanCount > 0
+        ? ` ${saved.cachedFloorPlanCount} floor plans cached; ${saved.unavailableFloorPlanCount} could not be cached.`
+        : ` ${saved.cachedFloorPlanCount} floor plans cached.`;
+      setOfflineMessage(`Saved campus map and ${saved.cachedLocationCount} locations for offline use.${floorPlanStatus}`);
     } catch (error) {
       setOfflineMessage(error.message || 'Could not save offline campus data.');
     } finally {
@@ -178,14 +281,28 @@ export default function CampusMap({
   const handleMouseUp = () => setIsDragging(false);
 
   // Switch to an academic block's indoor floor
-  const handleSelectBlock = (blkId, floorNum = 0) => {
-    const targetFloor = floors.find(f => f.block_id === blkId && f.floor_number === floorNum) ||
-                        floors.find(f => f.block_id === blkId) || floors[0];
-    if (targetFloor) setCurrentFloorId(targetFloor.id);
+  const handleSelectBlock = (blockId, preferredFloorNumber = currentFloorObj?.floor_number) => {
+    const blockFloors = floors
+      .filter(floor => floor.block_id === blockId)
+      .sort((a, b) => Number(a.floor_number) - Number(b.floor_number));
+    if (blockFloors.length === 0) {
+      const block = blocks.find(item => item.id === blockId);
+      setSelectionMessage(`${block?.name || 'This block'} has no floors configured.`);
+      return;
+    }
+
+    const targetFloor = blockFloors.find(floor =>
+      Number(floor.floor_number) === Number(preferredFloorNumber)
+    ) || blockFloors.find(floor => Number(floor.floor_number) === 0) || blockFloors[0];
+    setCurrentFloorId(targetFloor.id);
   };
 
-  // Get current active block floors (G, 1, 2, 3)
-  const currentBlockFloors = floors.filter(f => f.block_id === activeBlockId).sort((a,b) => a.floor_number - b.floor_number);
+  const availableBlocks = blocks.filter(block =>
+    floors.some(floor => floor.block_id === block.id)
+  );
+  const currentBlockFloors = floors
+    .filter(floor => floor.block_id === activeBlockId)
+    .sort((a, b) => Number(a.floor_number) - Number(b.floor_number));
 
   return (
     <div className="relative w-full h-full min-h-[580px] bg-slate-900 rounded-2xl overflow-hidden shadow-xl border border-slate-800 flex flex-col select-none">
@@ -194,10 +311,11 @@ export default function CampusMap({
       <div className="absolute top-4 left-4 right-4 z-20 flex flex-wrap items-center justify-between gap-3 pointer-events-none">
         
         {/* Left Switcher: Campus Master vs Indoor Blocks */}
-        <div className="pointer-events-auto flex items-center space-x-1.5 bg-slate-900/90 backdrop-blur-md p-1.5 rounded-xl border border-slate-700/80 shadow-lg">
+        <div className="pointer-events-auto flex max-w-full items-center space-x-1.5 overflow-x-auto bg-slate-900/90 backdrop-blur-md p-1.5 rounded-xl border border-slate-700/80 shadow-lg">
           {/* Master Campus Overview Tab */}
           <button
-            onClick={() => setCurrentFloorId('floor-campus')}
+            onClick={() => setCurrentFloorId(campusOverviewFloor?.id || null)}
+            aria-pressed={isViewingCampusMaster}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center space-x-1.5 ${
               isViewingCampusMaster
                 ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30 ring-1 ring-emerald-400'
@@ -212,19 +330,21 @@ export default function CampusMap({
 
           {/* Academic Block Dropdown / Buttons */}
           <div className="flex items-center space-x-1">
-            {ACADEMIC_BLOCKS.map(blk => {
-              const isActiveBlock = !isViewingCampusMaster && activeBlockId === blk.id;
+            {availableBlocks.map(block => {
+              const isActiveBlock = !isViewingCampusMaster && activeBlockId === block.id;
               return (
                 <button
-                  key={blk.id}
-                  onClick={() => handleSelectBlock(blk.id, currentFloorObj?.floor_number || 0)}
+                  key={block.id}
+                  title={block.name}
+                  aria-pressed={isActiveBlock}
+                  onClick={() => handleSelectBlock(block.id)}
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                     isActiveBlock
                       ? 'bg-sky-600 text-white shadow-md'
                       : 'text-slate-300 hover:text-white hover:bg-slate-800'
                   }`}
                 >
-                  {blk.code}
+                  {block.code || block.name}
                 </button>
               );
             })}
@@ -290,22 +410,25 @@ export default function CampusMap({
 
       {/* Sub-bar: 4 Floors Switcher (When inside an academic block) */}
       {!isViewingCampusMaster && (
-        <div className="absolute top-16 left-4 z-20 pointer-events-auto bg-slate-900/90 backdrop-blur-md p-1 rounded-xl border border-slate-700/80 shadow-lg flex items-center space-x-1">
+        <div className="absolute top-16 left-4 z-20 pointer-events-auto max-w-[calc(100%-2rem)] overflow-x-auto bg-slate-900/90 backdrop-blur-md p-1 rounded-xl border border-slate-700/80 shadow-lg flex items-center space-x-1">
           <Building2 className="w-3.5 h-3.5 text-sky-400 ml-2 mr-1" />
           <span className="text-[11px] font-bold text-slate-400 mr-1.5">
-            {ACADEMIC_BLOCKS.find(b => b.id === activeBlockId)?.name || 'Block'}:
+            {blocks.find(block => block.id === activeBlockId)?.name || 'Block'}:
           </span>
           {currentBlockFloors.map(floor => {
             const isActiveFloor = floor.id === currentFloorId;
             const hasRoute = routeFloors.includes(floor.id);
-            const label = floor.floor_number === 0 ? 'Ground (G)' :
-                          floor.floor_number === 1 ? '1st Floor' :
-                          floor.floor_number === 2 ? '2nd Floor (Labs)' : '3rd Floor (Adv. Labs)';
+            const floorNumber = Number(floor.floor_number);
+            const label = floorNumber === 0 ? 'Ground Floor' :
+                          floorNumber === 1 ? '1st Floor' :
+                          floorNumber === 2 ? '2nd Floor' :
+                          floorNumber === 3 ? '3rd Floor' : floor.name;
 
             return (
               <button
                 key={floor.id}
                 onClick={() => setCurrentFloorId(floor.id)}
+                aria-pressed={isActiveFloor}
                 className={`relative px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
                   isActiveFloor
                     ? 'bg-sky-600 text-white shadow-md shadow-sky-600/30'
@@ -323,6 +446,49 @@ export default function CampusMap({
             );
           })}
         </div>
+      )}
+
+      {emergencyMode && activeRoute?.success && (
+        <div className="flex flex-wrap items-center gap-2">
+  <button
+    type="button"
+    onClick={() =>
+      handleEmergencyStepChange(emergencyStepIndex - 1)
+    }
+    disabled={emergencyStepIndex === 0}
+    className="min-h-10 rounded-lg bg-slate-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-40"
+  >
+    Previous
+  </button>
+
+  <div className="min-w-[110px] text-center">
+    <p className="text-xs font-bold text-white">
+      Step {emergencyStepIndex + 1} of {activeRoute.pathNodes.length}
+    </p>
+    <p className="max-w-[180px] truncate text-[10px] text-rose-200">
+      {activeRoute.pathNodes[emergencyStepIndex]?.name}
+    </p>
+  </div>
+
+  <button
+    type="button"
+    onClick={() =>
+      handleEmergencyStepChange(emergencyStepIndex + 1)
+    }
+    disabled={emergencyStepIndex >= activeRoute.pathNodes.length - 1}
+    className="min-h-10 rounded-lg bg-rose-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-40"
+  >
+    Next Step
+  </button>
+
+  <button
+    type="button"
+    onClick={onReturnToEmergency}
+    className="min-h-10 rounded-lg bg-white px-3 py-2 text-xs font-bold text-rose-900 hover:bg-rose-100"
+  >
+    Return to dashboard
+  </button>
+</div>
       )}
 
       {/* Simulation Active Banner */}
@@ -351,6 +517,11 @@ export default function CampusMap({
           {offlineMessage}
         </div>
       )}
+      {selectionMessage && (
+        <div role="status" className="absolute bottom-16 left-4 z-20 max-w-sm rounded-lg border border-amber-500/60 bg-slate-900/95 px-3 py-2 text-xs text-amber-100 shadow-lg">
+          {selectionMessage}
+        </div>
+      )}
 
       {/* SVG Canvas Map */}
       <div 
@@ -362,7 +533,7 @@ export default function CampusMap({
         onMouseLeave={handleMouseUp}
       >
         <svg
-          viewBox={isViewingCampusMaster ? "0 0 1024 682" : "0 0 1000 650"}
+          viewBox={`0 0 ${mapWidth} ${mapHeight}`}
           className="w-full h-full max-h-[750px] transition-transform duration-75 ease-out"
           style={{
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
@@ -385,23 +556,26 @@ export default function CampusMap({
                 <feMergeNode in="SourceGraphic" />
               </feMerge>
             </filter>
+            <marker id="emergency-route-arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto" markerUnits="strokeWidth">
+              <path d="M0,0 L8,4 L0,8 z" fill="#dc2626" />
+            </marker>
           </defs>
 
           {/* Background */}
-          <rect width="1024" height={isViewingCampusMaster ? "682" : "650"} fill="#0f172a" />
-          <rect width="1024" height={isViewingCampusMaster ? "682" : "650"} fill="url(#grid)" />
+          <rect width={mapWidth} height={mapHeight} fill="#0f172a" />
+          <rect width={mapWidth} height={mapHeight} fill="url(#grid)" />
 
           {/* VIEW 1: RV UNIVERSITY CAMPUS MASTER OVERVIEW MAP */}
           {isViewingCampusMaster && (
             <g id="campus-master-view">
               {/* Official Campus Map Background Image */}
               <image
-                key={`${currentFloorId}-${currentFloorObj?.map_image_url || 'default'}`}
-                href={currentFloorObj?.map_image_url || '/assets/maps/rvu_campus_map.jpg'}
+                key={`${currentFloorId || 'campus'}-${floorPlanUrl}`}
+                href={floorPlanUrl}
                 x="0" 
                 y="0" 
-                width="1024"
-                height="682"
+                width={mapWidth}
+                height={mapHeight}
                 preserveAspectRatio="none"
                 opacity="0.88"
                 onLoad={() => setCurrentMapImageStatus('loaded')}
@@ -417,11 +591,14 @@ export default function CampusMap({
 
               {/* Building Quick Click Overlays */}
               <g transform={`scale(${masterScaleX} ${masterScaleY})`}>
-              {ACADEMIC_BLOCKS.map(blk => {
-                const node = nodes.find(n => n.id === `out-node-${blk.id}`);
+              {availableBlocks.map(block => {
+                const node = currentFloorNodes.find(n =>
+                  n.block_id === block.id &&
+                  (n.type === 'entrance' || n.type === 'corridor_junction')
+                );
                 if (!node) return null;
                 return (
-                  <g key={`click-${blk.id}`} transform={`translate(${node.x - 45}, ${node.y - 45})`}>
+                  <g key={`click-${node.id}`} transform={`translate(${node.x - 45}, ${node.y - 45})`}>
                     <rect 
                       width="90" 
                       height="30" 
@@ -431,7 +608,7 @@ export default function CampusMap({
                       stroke="#ffffff" 
                       strokeWidth="1.5" 
                       className="cursor-pointer hover:scale-105 transition-transform"
-                      onClick={() => handleSelectBlock(blk.id, 0)}
+                      onClick={() => handleSelectBlock(block.id, 0)}
                     />
                     <text 
                       x="45" 
@@ -442,7 +619,7 @@ export default function CampusMap({
                       textAnchor="middle" 
                       className="pointer-events-none"
                     >
-                      {blk.name.split(' (')[0]} ➜
+                      {block.code || block.name} ➜
                     </text>
                   </g>
                 );
@@ -451,166 +628,19 @@ export default function CampusMap({
             </g>
           )}
 
-          {/* VIEW 2: INDOOR ACADEMIC BLOCK BLUEPRINT (4 FLOORS) */}
-          {!isViewingCampusMaster && (
-            <g id="indoor-blueprint">
-              {/* Outer Block Wall */}
-              <rect x="50" y="60" width="900" height="530" rx="18" fill="#1e293b" stroke="#334155" strokeWidth="4" />
-              
-              {/* Central Concourse Hallway */}
-              <rect x="70" y="285" width="860" height="80" rx="8" fill="#0f172a" stroke="#334155" strokeWidth="1.5" />
-              <rect x="280" y="80" width="80" height="490" rx="8" fill="#0f172a" stroke="#334155" strokeWidth="1.5" />
-
-              {/* Architectural Rooms Based on Current Floor */}
-              {currentFloorObj?.floor_number === 0 && (
-                <g id="floor-g-rooms">
-                  {/* Entrance & Reception */}
-                  <rect x="60" y="280" width="120" height="90" rx="10" fill="#0284c7" fillOpacity="0.25" stroke="#38bdf8" strokeWidth="2" />
-                  <text x="120" y="325" fill="#38bdf8" fontSize="12" fontWeight="700" textAnchor="middle">MAIN ENTRANCE</text>
-                  <text x="120" y="342" fill="#7dd3fc" fontSize="9" textAnchor="middle">Reception Desk</text>
-
-                  {/* Lecture Hall G01 */}
-                  <rect x="240" y="80" width="160" height="90" rx="10" fill="#4338ca" fillOpacity="0.25" stroke="#6366f1" strokeWidth="2" />
-                  <text x="320" y="125" fill="#a5b4fc" fontSize="12" fontWeight="700" textAnchor="middle">LECTURE HALL G01</text>
-                  <text x="320" y="142" fill="#cbd5e1" fontSize="10" textAnchor="middle">120-Seat Tiered Hall</text>
-
-                  {/* Classroom G02 */}
-                  <rect x="520" y="80" width="160" height="90" rx="10" fill="#0284c7" fillOpacity="0.25" stroke="#38bdf8" strokeWidth="2" />
-                  <text x="600" y="125" fill="#7dd3fc" fontSize="12" fontWeight="700" textAnchor="middle">CLASSROOM G02</text>
-                  <text x="600" y="142" fill="#cbd5e1" fontSize="10" textAnchor="middle">Academic Classroom</text>
-
-                  {/* Department Office */}
-                  <rect x="240" y="480" width="160" height="90" rx="10" fill="#059669" fillOpacity="0.25" stroke="#10b981" strokeWidth="2" />
-                  <text x="320" y="525" fill="#6ee7b7" fontSize="12" fontWeight="700" textAnchor="middle">DEPARTMENT OFFICE</text>
-                  <text x="320" y="542" fill="#a7f3d0" fontSize="10" textAnchor="middle">Help Desk & Inquiries</text>
-
-                  {/* Washrooms & Drinking Water */}
-                  <rect x="520" y="480" width="160" height="90" rx="10" fill="#0d9488" fillOpacity="0.25" stroke="#14b8a6" strokeWidth="2" />
-                  <text x="600" y="525" fill="#5eead4" fontSize="12" fontWeight="700" textAnchor="middle">RESTROOMS & WATER</text>
-                  <text x="600" y="542" fill="#99f6e4" fontSize="10" textAnchor="middle">Drinking Water Station</text>
-
-                  {/* Stairs */}
-                  <rect x="440" y="160" width="80" height="80" rx="8" fill="#e11d48" fillOpacity="0.2" stroke="#f43f5e" strokeWidth="2" strokeDasharray="4 2" />
-                  <text x="480" y="200" fill="#f43f5e" fontSize="11" fontWeight="700" textAnchor="middle">STAIRS</text>
-
-                  {/* Lift */}
-                  <rect x="440" y="410" width="80" height="80" rx="8" fill="#d97706" fillOpacity="0.25" stroke="#f59e0b" strokeWidth="2.5" />
-                  <text x="480" y="450" fill="#fbbf24" fontSize="11" fontWeight="700" textAnchor="middle">ELEVATOR</text>
-                  <text x="480" y="468" fill="#fde68a" fontSize="9" textAnchor="middle">♿ Step-Free</text>
-                </g>
-              )}
-
-              {!isViewingCampusMaster && currentFloorObj?.map_image_url && (
-                <image
-                  key={`${currentFloorId}-${currentFloorObj.map_image_url}`}
-                  href={currentFloorObj.map_image_url}
-                  x="0"
-                  y="0"
-                  width="1000"
-                  height="650"
-                  preserveAspectRatio="none"
-                  opacity="0.9"
-                  onLoad={() => setCurrentMapImageStatus('loaded')}
-                  onError={() => setCurrentMapImageStatus('error')}
-                />
-              )}
-
-              {/* 1st Floor Rooms */}
-              {currentFloorObj?.floor_number === 1 && (
-                <g id="floor-1-rooms">
-                  {/* Classroom 101 */}
-                  <rect x="240" y="80" width="160" height="90" rx="10" fill="#0284c7" fillOpacity="0.25" stroke="#38bdf8" strokeWidth="2" />
-                  <text x="320" y="125" fill="#7dd3fc" fontSize="12" fontWeight="700" textAnchor="middle">CLASSROOM 101</text>
-                  <text x="320" y="142" fill="#cbd5e1" fontSize="10" textAnchor="middle">Smart Lecture Room</text>
-
-                  {/* Tutorial Room 102 */}
-                  <rect x="520" y="80" width="160" height="90" rx="10" fill="#4338ca" fillOpacity="0.25" stroke="#6366f1" strokeWidth="2" />
-                  <text x="600" y="125" fill="#a5b4fc" fontSize="12" fontWeight="700" textAnchor="middle">TUTORIAL ROOM 102</text>
-                  <text x="600" y="142" fill="#cbd5e1" fontSize="10" textAnchor="middle">Problem-Solving Hall</text>
-
-                  {/* Faculty Cabins */}
-                  <rect x="240" y="480" width="160" height="90" rx="10" fill="#6366f1" fillOpacity="0.25" stroke="#818cf8" strokeWidth="2" />
-                  <text x="320" y="525" fill="#c7d2fe" fontSize="12" fontWeight="700" textAnchor="middle">FACULTY CABINS 103</text>
-                  <text x="320" y="542" fill="#e0e7ff" fontSize="10" textAnchor="middle">Professor Offices</text>
-
-                  {/* Discussion Rooms */}
-                  <rect x="520" y="480" width="160" height="90" rx="10" fill="#d97706" fillOpacity="0.25" stroke="#f59e0b" strokeWidth="2" />
-                  <text x="600" y="525" fill="#fde68a" fontSize="12" fontWeight="700" textAnchor="middle">DISCUSSION ROOM 104</text>
-                  <text x="600" y="542" fill="#fed7aa" fontSize="10" textAnchor="middle">Student Study Chamber</text>
-
-                  {/* Stairs & Lift */}
-                  <rect x="440" y="160" width="80" height="80" rx="8" fill="#e11d48" fillOpacity="0.2" stroke="#f43f5e" strokeWidth="2" strokeDasharray="4 2" />
-                  <text x="480" y="200" fill="#f43f5e" fontSize="11" fontWeight="700" textAnchor="middle">STAIRS</text>
-                  <rect x="440" y="410" width="80" height="80" rx="8" fill="#d97706" fillOpacity="0.25" stroke="#f59e0b" strokeWidth="2.5" />
-                  <text x="480" y="450" fill="#fbbf24" fontSize="11" fontWeight="700" textAnchor="middle">ELEVATOR</text>
-                  <text x="480" y="468" fill="#fde68a" fontSize="9" textAnchor="middle">♿ Floor 1</text>
-                </g>
-              )}
-
-              {/* 2nd Floor Rooms (Computer Labs & Seminars) */}
-              {currentFloorObj?.floor_number === 2 && (
-                <g id="floor-2-rooms">
-                  {/* Computer Labs */}
-                  <rect x="240" y="80" width="160" height="90" rx="10" fill="#0284c7" fillOpacity="0.3" stroke="#38bdf8" strokeWidth="2.5" />
-                  <text x="320" y="125" fill="#7dd3fc" fontSize="12" fontWeight="800" textAnchor="middle">COMPUTER SCIENCE LAB</text>
-                  <text x="320" y="142" fill="#bae6fd" fontSize="10" textAnchor="middle">High Performance Lab 201</text>
-
-                  {/* Seminar Room */}
-                  <rect x="520" y="80" width="160" height="90" rx="10" fill="#8b5cf6" fillOpacity="0.25" stroke="#a78bfa" strokeWidth="2" />
-                  <text x="600" y="125" fill="#c4b5fd" fontSize="12" fontWeight="700" textAnchor="middle">SEMINAR ROOM 202</text>
-                  <text x="600" y="142" fill="#ddd6fe" fontSize="10" textAnchor="middle">AV Presentation Hall</text>
-
-                  {/* Faculty Offices */}
-                  <rect x="240" y="480" width="160" height="90" rx="10" fill="#6366f1" fillOpacity="0.25" stroke="#818cf8" strokeWidth="2" />
-                  <text x="320" y="525" fill="#c7d2fe" fontSize="12" fontWeight="700" textAnchor="middle">FACULTY CONSULTING 203</text>
-                  <text x="320" y="542" fill="#e0e7ff" fontSize="10" textAnchor="middle">Academic Advisors</text>
-
-                  {/* Student Project Spaces */}
-                  <rect x="520" y="480" width="160" height="90" rx="10" fill="#059669" fillOpacity="0.25" stroke="#10b981" strokeWidth="2" />
-                  <text x="600" y="525" fill="#6ee7b7" fontSize="12" fontWeight="700" textAnchor="middle">PROJECT LAB 204</text>
-                  <text x="600" y="542" fill="#a7f3d0" fontSize="10" textAnchor="middle">Capstone Innovation Space</text>
-
-                  {/* Stairs & Lift */}
-                  <rect x="440" y="160" width="80" height="80" rx="8" fill="#e11d48" fillOpacity="0.2" stroke="#f43f5e" strokeWidth="2" strokeDasharray="4 2" />
-                  <text x="480" y="200" fill="#f43f5e" fontSize="11" fontWeight="700" textAnchor="middle">STAIRS</text>
-                  <rect x="440" y="410" width="80" height="80" rx="8" fill="#d97706" fillOpacity="0.25" stroke="#f59e0b" strokeWidth="2.5" />
-                  <text x="480" y="450" fill="#fbbf24" fontSize="11" fontWeight="700" textAnchor="middle">ELEVATOR</text>
-                  <text x="480" y="468" fill="#fde68a" fontSize="9" textAnchor="middle">♿ Floor 2</text>
-                </g>
-              )}
-
-              {/* 3rd Floor Rooms (Advanced Labs & Conference) */}
-              {currentFloorObj?.floor_number === 3 && (
-                <g id="floor-3-rooms">
-                  {/* Lecture Hall 301 */}
-                  <rect x="240" y="80" width="160" height="90" rx="10" fill="#4338ca" fillOpacity="0.25" stroke="#6366f1" strokeWidth="2" />
-                  <text x="320" y="125" fill="#a5b4fc" fontSize="12" fontWeight="700" textAnchor="middle">LECTURE HALL 301</text>
-                  <text x="320" y="142" fill="#cbd5e1" fontSize="10" textAnchor="middle">Multimedia Auditorium</text>
-
-                  {/* Advanced AI & Cloud Lab */}
-                  <rect x="520" y="80" width="160" height="90" rx="10" fill="#0284c7" fillOpacity="0.3" stroke="#38bdf8" strokeWidth="2.5" />
-                  <text x="600" y="125" fill="#7dd3fc" fontSize="12" fontWeight="800" textAnchor="middle">ADVANCED AI LAB 302</text>
-                  <text x="600" y="142" fill="#bae6fd" fontSize="10" textAnchor="middle">Cloud & Robotics Lab</text>
-
-                  {/* Senior Faculty Cabins */}
-                  <rect x="240" y="480" width="160" height="90" rx="10" fill="#6366f1" fillOpacity="0.25" stroke="#818cf8" strokeWidth="2" />
-                  <text x="320" y="525" fill="#c7d2fe" fontSize="12" fontWeight="700" textAnchor="middle">SENIOR FACULTY 303</text>
-                  <text x="320" y="542" fill="#e0e7ff" fontSize="10" textAnchor="middle">Dean & HOD Offices</text>
-
-                  {/* Conference & Meeting */}
-                  <rect x="520" y="480" width="160" height="90" rx="10" fill="#d97706" fillOpacity="0.25" stroke="#f59e0b" strokeWidth="2" />
-                  <text x="600" y="525" fill="#fde68a" fontSize="12" fontWeight="700" textAnchor="middle">CONFERENCE ROOM 304</text>
-                  <text x="600" y="542" fill="#fed7aa" fontSize="10" textAnchor="middle">Meeting & Defense Hall</text>
-
-                  {/* Stairs & Lift */}
-                  <rect x="440" y="160" width="80" height="80" rx="8" fill="#e11d48" fillOpacity="0.2" stroke="#f43f5e" strokeWidth="2" strokeDasharray="4 2" />
-                  <text x="480" y="200" fill="#f43f5e" fontSize="11" fontWeight="700" textAnchor="middle">STAIRS</text>
-                  <rect x="440" y="410" width="80" height="80" rx="8" fill="#d97706" fillOpacity="0.25" stroke="#f59e0b" strokeWidth="2.5" />
-                  <text x="480" y="450" fill="#fbbf24" fontSize="11" fontWeight="700" textAnchor="middle">ELEVATOR</text>
-                  <text x="480" y="468" fill="#fde68a" fontSize="9" textAnchor="middle">♿ Floor 3</text>
-                </g>
-              )}
-            </g>
+          {!isViewingCampusMaster && floorPlanUrl && (
+            <image
+              key={`${currentFloorId}-${floorPlanUrl}`}
+              href={floorPlanUrl}
+              x="0"
+              y="0"
+              width={mapWidth}
+              height={mapHeight}
+              preserveAspectRatio="none"
+              opacity="0.9"
+              onLoad={() => setCurrentMapImageStatus('loaded')}
+              onError={() => setCurrentMapImageStatus('error')}
+            />
           )}
 
           {/* GRAPH EDGES OVERLAY */}
@@ -665,19 +695,20 @@ export default function CampusMap({
                     y1={seg.from.y}
                     x2={seg.to.x}
                     y2={seg.to.y}
-                    stroke="#0284c7"
-                    strokeWidth="9"
+                    stroke={emergencyMode ? '#991b1b' : '#0284c7'}
+                    strokeWidth={emergencyMode ? '11' : '9'}
                     strokeLinecap="round"
-                    opacity="0.4"
+                    opacity={emergencyMode ? '0.72' : '0.4'}
                   />
                   <line
                     x1={seg.from.x}
                     y1={seg.from.y}
                     x2={seg.to.x}
                     y2={seg.to.y}
-                    stroke="url(#routeGradient)"
-                    strokeWidth="4.5"
+                    stroke={emergencyMode ? '#ef4444' : 'url(#routeGradient)'}
+                    strokeWidth={emergencyMode ? '6' : '4.5'}
                     strokeLinecap="round"
+                    markerEnd={emergencyMode ? 'url(#emergency-route-arrow)' : undefined}
                   />
                   <line
                     x1={seg.from.x}
@@ -756,7 +787,9 @@ export default function CampusMap({
                   {isDest && (
                     <g transform={`translate(${node.x - 14}, ${node.y - 28})`}>
                       <rect width="28" height="15" rx="4" fill="#ef4444" />
-                      <text x="14" y="11" fill="#ffffff" fontSize="9" fontWeight="800" textAnchor="middle">DEST</text>
+                      <text x="14" y="11" fill="#ffffff" fontSize="9" fontWeight="800" textAnchor="middle">
+                        {emergencyMode ? 'EXIT' : 'DEST'}
+                      </text>
                     </g>
                   )}
 
@@ -822,9 +855,22 @@ export default function CampusMap({
             Loading floor plan...
           </div>
         )}
+        {!isViewingCampusMaster && !floorPlanUrl && (
+          <div
+            role={currentFloorObj?.map_image_error ? 'alert' : 'status'}
+            className={`absolute bottom-4 right-4 z-20 max-w-xs rounded-lg border bg-slate-900/95 px-3 py-2 text-xs shadow-lg ${
+              currentFloorObj?.map_image_error
+                ? 'border-amber-500/60 text-amber-100'
+                : 'border-slate-600 text-slate-200'
+            }`}
+          >
+            {currentFloorObj?.map_image_error ||
+              `No floor plan uploaded for ${currentFloorObj?.name || 'this floor'}. Markers and routes remain available.`}
+          </div>
+        )}
         {floorPlanUrl && mapImageStatus === 'error' && (
           <div role="alert" className="absolute bottom-4 right-4 z-20 max-w-xs rounded-lg border border-rose-500/60 bg-slate-900/95 px-3 py-2 text-xs text-rose-200 shadow-lg">
-            Floor plan image could not be loaded. Map markers and routes remain available.
+            {`The configured map image could not be loaded${currentFloorObj?.name ? ` for ${currentFloorObj.name}` : ''}. Markers and routes remain available.`}
           </div>
         )}
 

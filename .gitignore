@@ -13,3 +13,8 @@ coverage/
 # Local database files and backups
 backend/data/*.json
 backend/data/*.backup*
+backups/
+*.sql.gz
+*.mysqldump
+*.dump
+*.tar.gz

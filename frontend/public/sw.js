@@ -1,6 +1,12 @@
-const APP_CACHE = 'campusnav-app-v1';
+const APP_CACHE = 'campusnav-app-v2';
 const DATA_CACHE = 'campusnav-offline-v1';
-const APP_SHELL = ['/', '/assets/maps/rvu_campus_map.jpg'];
+const FLOOR_PLAN_CACHE = 'campusnav-floorplans-v1';
+const APP_SHELL = [
+  '/',
+  '/manifest.webmanifest',
+  '/campusnav-icon.svg',
+  '/assets/maps/rvu_campus_map.jpg'
+];
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
@@ -26,7 +32,7 @@ self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
     await Promise.all(keys
-      .filter(key => key.startsWith('campusnav-') && ![APP_CACHE, DATA_CACHE].includes(key))
+      .filter(key => key.startsWith('campusnav-') && ![APP_CACHE, DATA_CACHE, FLOOR_PLAN_CACHE].includes(key))
       .map(key => caches.delete(key)));
     await self.clients.claim();
   })());
@@ -37,7 +43,24 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
 
   const url = new URL(request.url);
+  if (url.pathname.startsWith('/offline-maps/')) {
+    event.respondWith(caches.open(FLOOR_PLAN_CACHE).then(async cache => {
+      const cached = await cache.match(request);
+      return cached || new Response('This floor plan is not available offline.', { status: 404 });
+    }));
+    return;
+  }
+
   if (url.pathname.startsWith('/api/')) {
+    if (
+      url.pathname === '/api/health' ||
+      url.pathname === '/api/floors' ||
+      url.pathname.startsWith('/api/admin/') ||
+      url.pathname.startsWith('/api/auth/')
+    ) {
+      event.respondWith(fetch(request));
+      return;
+    }
     event.respondWith((async () => {
       try {
         const response = await fetch(request);
@@ -48,7 +71,15 @@ self.addEventListener('fetch', event => {
         return response;
       } catch (error) {
         const cached = await caches.match(request);
-        if (cached) return cached;
+        if (cached) {
+          const headers = new Headers(cached.headers);
+          headers.set('X-CampusNav-Stale-Cache', 'true');
+          return new Response(cached.body, {
+            status: cached.status,
+            statusText: cached.statusText,
+            headers
+          });
+        }
         throw error;
       }
     })());

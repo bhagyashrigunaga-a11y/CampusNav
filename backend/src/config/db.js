@@ -42,6 +42,8 @@ function loadLocalStore() {
       const content = fs.readFileSync(LOCAL_DB_FILE, 'utf-8');
       localStore = JSON.parse(content);
       if (!Array.isArray(localStore.faculty)) localStore.faculty = [];
+      if (!Array.isArray(localStore.qr_locations)) localStore.qr_locations = [];
+      if (!Array.isArray(localStore.emergency_hotlines)) localStore.emergency_hotlines = [];
       return localStore;
     } catch (e) {
       console.error('[Database] Error reading local db file, initializing empty store:', e.message);
@@ -54,6 +56,8 @@ function loadLocalStore() {
     nodes: [],
     edges: [],
     faculty: [],
+    qr_locations: [],
+    emergency_hotlines: [],
     users: [],
     analytics: []
   };
@@ -99,6 +103,73 @@ const db = {
     store.blocks.push(block);
     saveLocalStore();
     return block;
+  },
+
+  async updateBlock(id, updates) {
+    if (mysqlPool) {
+      const fields = Object.keys(updates);
+      if (fields.length === 0) return this.getBlockById(id);
+      await mysqlPool.query(
+        `UPDATE blocks SET ${fields.map(field => `\`${field}\` = ?`).join(', ')} WHERE id = ?`,
+        [...Object.values(updates), id]
+      );
+      return this.getBlockById(id);
+    }
+    const store = loadLocalStore();
+    const index = store.blocks.findIndex(block => block.id === id);
+    if (index < 0) return null;
+    store.blocks[index] = { ...store.blocks[index], ...updates };
+    saveLocalStore();
+    return store.blocks[index];
+  },
+
+  async deleteBlock(id) {
+    if (mysqlPool) {
+      const connection = await mysqlPool.getConnection();
+      try {
+        await connection.beginTransaction();
+        const [blocks] = await connection.query('SELECT id FROM blocks WHERE id = ? FOR UPDATE', [id]);
+        if (blocks.length === 0) {
+          await connection.rollback();
+          return false;
+        }
+        await connection.query(
+          "DELETE FROM qr_locations WHERE location_type = 'block' AND location_id = ?",
+          [id]
+        );
+        await connection.query(
+          "DELETE FROM qr_locations WHERE location_type = 'floor' AND location_id IN (SELECT id FROM floors WHERE block_id = ?)",
+          [id]
+        );
+        await connection.query('DELETE FROM blocks WHERE id = ?', [id]);
+        await connection.commit();
+        return true;
+      } catch (error) {
+        await connection.rollback();
+        throw error;
+      } finally {
+        connection.release();
+      }
+    }
+    const store = loadLocalStore();
+    if (!store.blocks.some(block => block.id === id)) return false;
+    const floorIds = new Set(store.floors.filter(floor => floor.block_id === id).map(floor => floor.id));
+    const nodeIds = new Set(store.nodes.filter(node => floorIds.has(node.floor_id) || node.block_id === id).map(node => node.id));
+    store.blocks = store.blocks.filter(block => block.id !== id);
+    store.floors = store.floors.filter(floor => floor.block_id !== id);
+    store.nodes = store.nodes.filter(node => !nodeIds.has(node.id));
+    store.edges = store.edges.filter(edge => !nodeIds.has(edge.source_node_id) && !nodeIds.has(edge.target_node_id));
+    store.faculty = store.faculty.map(person =>
+      nodeIds.has(person.office_node_id) ? { ...person, office_node_id: null } : person
+    );
+    store.qr_locations = store.qr_locations.filter(record =>
+      !(record.location_type === 'block' && record.location_id === id) &&
+      !(record.location_type === 'floor' && floorIds.has(record.location_id)) &&
+      !(record.location_type === 'node' && nodeIds.has(record.location_id)) &&
+      !nodeIds.has(record.node_id)
+    );
+    saveLocalStore();
+    return true;
   },
 
   async getFloors(blockId = null) {
@@ -157,6 +228,48 @@ const db = {
     return null;
   },
 
+  async deleteFloor(id) {
+    if (mysqlPool) {
+      const connection = await mysqlPool.getConnection();
+      try {
+        await connection.beginTransaction();
+        const [floors] = await connection.query('SELECT id FROM floors WHERE id = ? FOR UPDATE', [id]);
+        if (floors.length === 0) {
+          await connection.rollback();
+          return false;
+        }
+        await connection.query(
+          "DELETE FROM qr_locations WHERE location_type = 'floor' AND location_id = ?",
+          [id]
+        );
+        await connection.query('DELETE FROM floors WHERE id = ?', [id]);
+        await connection.commit();
+        return true;
+      } catch (error) {
+        await connection.rollback();
+        throw error;
+      } finally {
+        connection.release();
+      }
+    }
+    const store = loadLocalStore();
+    if (!store.floors.some(floor => floor.id === id)) return false;
+    const nodeIds = new Set(store.nodes.filter(node => node.floor_id === id).map(node => node.id));
+    store.floors = store.floors.filter(floor => floor.id !== id);
+    store.nodes = store.nodes.filter(node => !nodeIds.has(node.id));
+    store.edges = store.edges.filter(edge => !nodeIds.has(edge.source_node_id) && !nodeIds.has(edge.target_node_id));
+    store.faculty = store.faculty.map(person =>
+      nodeIds.has(person.office_node_id) ? { ...person, office_node_id: null } : person
+    );
+    store.qr_locations = store.qr_locations.filter(record =>
+      !(record.location_type === 'floor' && record.location_id === id) &&
+      !(record.location_type === 'node' && nodeIds.has(record.location_id)) &&
+      !nodeIds.has(record.node_id)
+    );
+    saveLocalStore();
+    return true;
+  },
+
   async getNodes(floorId = null, blockId = null) {
     if (mysqlPool) {
       let sql = 'SELECT * FROM nodes WHERE 1=1';
@@ -180,6 +293,77 @@ const db = {
     return nodes;
   },
 
+  async getEmergencyHotlines(activeOnly = false) {
+    if (mysqlPool) {
+      const [rows] = await mysqlPool.query(
+        `SELECT * FROM emergency_hotlines${activeOnly ? ' WHERE is_active = 1' : ''} ORDER BY name ASC`
+      );
+      return rows;
+    }
+    const store = loadLocalStore();
+    return store.emergency_hotlines
+      .filter(record => !activeOnly || record.is_active === true || record.is_active === 1)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  },
+
+  async getEmergencyHotlineById(id) {
+    if (mysqlPool) {
+      const [rows] = await mysqlPool.query('SELECT * FROM emergency_hotlines WHERE id = ?', [id]);
+      return rows[0] || null;
+    }
+    const store = loadLocalStore();
+    return store.emergency_hotlines.find(record => record.id === id) || null;
+  },
+
+  async createEmergencyHotline(record) {
+    const normalized = { ...record, is_active: record.is_active !== false };
+    if (mysqlPool) {
+      await mysqlPool.query(
+        'INSERT INTO emergency_hotlines (id, name, phone, description, is_active) VALUES (?, ?, ?, ?, ?)',
+        [normalized.id, normalized.name, normalized.phone, normalized.description, normalized.is_active ? 1 : 0]
+      );
+      return normalized;
+    }
+    const store = loadLocalStore();
+    store.emergency_hotlines.push(normalized);
+    saveLocalStore();
+    return normalized;
+  },
+
+  async updateEmergencyHotline(id, updates) {
+    if (mysqlPool) {
+      const fields = Object.keys(updates);
+      if (fields.length === 0) return this.getEmergencyHotlineById(id);
+      const values = fields.map(field =>
+        field === 'is_active' ? (updates[field] ? 1 : 0) : updates[field]
+      );
+      await mysqlPool.query(
+        `UPDATE emergency_hotlines SET ${fields.map(field => `\`${field}\` = ?`).join(', ')} WHERE id = ?`,
+        [...values, id]
+      );
+      return this.getEmergencyHotlineById(id);
+    }
+    const store = loadLocalStore();
+    const index = store.emergency_hotlines.findIndex(record => record.id === id);
+    if (index < 0) return null;
+    store.emergency_hotlines[index] = { ...store.emergency_hotlines[index], ...updates };
+    saveLocalStore();
+    return store.emergency_hotlines[index];
+  },
+
+  async deleteEmergencyHotline(id) {
+    if (mysqlPool) {
+      const [result] = await mysqlPool.query('DELETE FROM emergency_hotlines WHERE id = ?', [id]);
+      return result.affectedRows > 0;
+    }
+    const store = loadLocalStore();
+    const originalLength = store.emergency_hotlines.length;
+    store.emergency_hotlines = store.emergency_hotlines.filter(record => record.id !== id);
+    if (store.emergency_hotlines.length === originalLength) return false;
+    saveLocalStore();
+    return true;
+  },
+
   async getNodeById(id) {
     if (mysqlPool) {
       const [rows] = await mysqlPool.query('SELECT * FROM nodes WHERE id = ?', [id]);
@@ -187,6 +371,75 @@ const db = {
     }
     const store = loadLocalStore();
     return store.nodes.find(n => n.id === id) || null;
+  },
+
+  async getQrLocations() {
+    if (mysqlPool) {
+      const [rows] = await mysqlPool.query(
+        'SELECT q.*, n.name AS node_name FROM qr_locations q JOIN nodes n ON n.id = q.node_id ORDER BY q.label ASC'
+      );
+      return rows;
+    }
+    const store = loadLocalStore();
+    return store.qr_locations
+      .map(record => ({
+        ...record,
+        node_name: store.nodes.find(node => node.id === record.node_id)?.name || null
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  },
+
+  async getQrLocationById(id) {
+    if (mysqlPool) {
+      const [rows] = await mysqlPool.query('SELECT * FROM qr_locations WHERE id = ?', [id]);
+      return rows[0] || null;
+    }
+    return loadLocalStore().qr_locations.find(record => record.id === id) || null;
+  },
+
+  async createQrLocation(record) {
+    if (mysqlPool) {
+      await mysqlPool.query(
+        'INSERT INTO qr_locations (id, location_type, location_id, node_id, label) VALUES (?, ?, ?, ?, ?)',
+        [record.id, record.location_type, record.location_id, record.node_id, record.label]
+      );
+      return record;
+    }
+    const store = loadLocalStore();
+    store.qr_locations.push(record);
+    saveLocalStore();
+    return record;
+  },
+
+  async updateQrLocation(id, updates) {
+    if (mysqlPool) {
+      const fields = Object.keys(updates);
+      if (fields.length === 0) return this.getQrLocationById(id);
+      await mysqlPool.query(
+        `UPDATE qr_locations SET ${fields.map(field => `\`${field}\` = ?`).join(', ')} WHERE id = ?`,
+        [...Object.values(updates), id]
+      );
+      return this.getQrLocationById(id);
+    }
+    const store = loadLocalStore();
+    const index = store.qr_locations.findIndex(record => record.id === id);
+    if (index < 0) return null;
+    store.qr_locations[index] = { ...store.qr_locations[index], ...updates };
+    saveLocalStore();
+    return store.qr_locations[index];
+  },
+
+  async deleteQrLocation(id) {
+    if (mysqlPool) {
+      const [result] = await mysqlPool.query('DELETE FROM qr_locations WHERE id = ?', [id]);
+      return result.affectedRows > 0;
+    }
+    const store = loadLocalStore();
+    const before = store.qr_locations.length;
+    store.qr_locations = store.qr_locations.filter(record => record.id !== id);
+    if (store.qr_locations.length === before) return false;
+    saveLocalStore();
+    return true;
   },
 
   async getFaculty(query = '') {
@@ -332,15 +585,35 @@ const db = {
 
   async deleteNode(id) {
     if (mysqlPool) {
-      await mysqlPool.query('DELETE FROM edges WHERE source_node_id = ? OR target_node_id = ?', [id, id]);
-      await mysqlPool.query('DELETE FROM nodes WHERE id = ?', [id]);
-      return true;
+      const connection = await mysqlPool.getConnection();
+      try {
+        await connection.beginTransaction();
+        const [nodes] = await connection.query('SELECT id FROM nodes WHERE id = ? FOR UPDATE', [id]);
+        if (nodes.length === 0) {
+          await connection.rollback();
+          return false;
+        }
+        await connection.query('DELETE FROM edges WHERE source_node_id = ? OR target_node_id = ?', [id, id]);
+        await connection.query('DELETE FROM nodes WHERE id = ?', [id]);
+        await connection.commit();
+        return true;
+      } catch (error) {
+        await connection.rollback();
+        throw error;
+      } finally {
+        connection.release();
+      }
     }
     const store = loadLocalStore();
+    if (!store.nodes.some(node => node.id === id)) return false;
     store.nodes = store.nodes.filter(n => n.id !== id);
     store.edges = store.edges.filter(e => e.source_node_id !== id && e.target_node_id !== id);
     store.faculty = store.faculty.map(person =>
       person.office_node_id === id ? { ...person, office_node_id: null } : person
+    );
+    store.qr_locations = store.qr_locations.filter(record =>
+      record.node_id !== id &&
+      !(record.location_type === 'node' && record.location_id === id)
     );
     saveLocalStore();
     return true;
@@ -371,11 +644,13 @@ const db = {
 
   async deleteEdge(id) {
     if (mysqlPool) {
-      await mysqlPool.query('DELETE FROM edges WHERE id = ?', [id]);
-      return true;
+      const [result] = await mysqlPool.query('DELETE FROM edges WHERE id = ?', [id]);
+      return result.affectedRows > 0;
     }
     const store = loadLocalStore();
+    const before = store.edges.length;
     store.edges = store.edges.filter(e => e.id !== id);
+    if (store.edges.length === before) return false;
     saveLocalStore();
     return true;
   },
@@ -448,6 +723,7 @@ const db = {
       nodes: [...seedData.nodes],
       edges: [...seedData.edges],
       faculty: existingFaculty,
+      qr_locations: [],
       users: [...(seedData.users || [])],
       analytics: []
     };

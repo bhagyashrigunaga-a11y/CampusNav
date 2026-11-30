@@ -1,11 +1,39 @@
 const db = require('../config/db');
 const { findShortestPath } = require('../algorithms/dijkstra');
 const awsService = require('../services/awsService');
+const { calculateEmergencyRoutes } = require('../services/emergencyRouting');
+
+exports.calculateEmergencyRoutes = async (req, res) => {
+  try {
+    const { sourceId, algorithm = 'dijkstra' } = req.body || {};
+    if (typeof sourceId !== 'string' || !sourceId) {
+      return res.status(400).json({ error: 'A current location node ID is required.' });
+    }
+    if (!['dijkstra', 'astar'].includes(algorithm)) {
+      return res.status(400).json({ error: 'algorithm must be either "dijkstra" or "astar".' });
+    }
+
+    const [nodes, edges] = await Promise.all([db.getNodes(), db.getEdges()]);
+    const result = calculateEmergencyRoutes(nodes, edges, sourceId, algorithm);
+    if (result.error) return res.status(result.errorCode).json({ error: result.error });
+
+    return res.json({
+      success: true,
+      sourceId,
+      algorithm,
+      routes: result.routes,
+      nearest: result.nearest
+    });
+  } catch (error) {
+    console.error('Emergency route calculation error:', error);
+    return res.status(500).json({ error: 'Failed to calculate emergency evacuation routes.' });
+  }
+};
 
 exports.calculateRoute = async (req, res) => {
   const startTime = Date.now();
   try {
-    const { sourceId, destinationId, accessible = false, algorithm = 'dijkstra' } = req.body;
+    const { sourceId, destinationId, accessible = false, algorithm = 'dijkstra', avoidLift = false } = req.body;
 
     if (!sourceId || !destinationId) {
       return res.status(400).json({ error: 'Source and destination IDs are required.' });
@@ -13,15 +41,21 @@ exports.calculateRoute = async (req, res) => {
     if (!['dijkstra', 'astar'].includes(algorithm)) {
       return res.status(400).json({ error: 'algorithm must be either "dijkstra" or "astar".' });
     }
+    if (typeof avoidLift !== 'boolean') {
+      return res.status(400).json({ error: 'avoidLift must be a boolean.' });
+    }
+
+    const routeOptions = {
+      accessible: Boolean(accessible),
+      algorithm,
+      avoidEdgeTypes: avoidLift ? ['lift'] : []
+    };
 
     const nodes = await db.getNodes();
     const edges = await db.getEdges();
 
     // Compute primary requested route
-    const route = findShortestPath(nodes, edges, sourceId, destinationId, {
-      accessible: Boolean(accessible),
-      algorithm
-    });
+    const route = findShortestPath(nodes, edges, sourceId, destinationId, routeOptions);
 
     if (!route.success) {
       return res.status(404).json({ error: route.error || 'No path could be found between specified locations.' });
@@ -32,8 +66,8 @@ exports.calculateRoute = async (req, res) => {
     let accessibleAlternative = null;
     if (!accessible && route.usesStairs) {
       accessibleAlternative = findShortestPath(nodes, edges, sourceId, destinationId, {
-        accessible: true,
-        algorithm
+        ...routeOptions,
+        accessible: true
       });
     }
 

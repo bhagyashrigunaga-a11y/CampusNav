@@ -144,6 +144,7 @@ export default function RouteSearchPanel({
     if (!searchStr) return nodes;
     const q = searchStr.toLowerCase();
     return nodes.filter(n => 
+      n.id.toLowerCase().includes(q) ||
       n.name.toLowerCase().includes(q) || 
       (n.code || '').toLowerCase().includes(q) ||
       (n.facility_type || '').toLowerCase().includes(q)
@@ -378,13 +379,24 @@ export default function RouteSearchPanel({
               <QrCode className="h-3 w-3" /> Scan location QR
             </button>
           </div>
+          <input
+            type="search"
+            value={startSearch}
+            onChange={event => setStartSearch(event.target.value)}
+            placeholder="Search name, code, or enter location ID"
+            aria-label="Search starting locations by name, code, or ID"
+            className="mb-1.5 min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+          />
           <select
             value={startNodeId || ''}
-            onChange={(e) => setStartNodeId(e.target.value)}
+            onChange={(e) => {
+              setStartNodeId(e.target.value);
+              setStartSearch('');
+            }}
             className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500"
           >
             <option value="">Select current location...</option>
-            {nodes.map(n => {
+            {filterNodes(startSearch).map(n => {
               const unavailable = n.is_available === false || n.is_available === 0 ||
                 n.is_available === '0' || n.availability_status === 'unavailable';
               return (
@@ -420,13 +432,24 @@ export default function RouteSearchPanel({
               <Mic className="h-3 w-3" /> Voice search
             </button>
           </div>
+          <input
+            type="search"
+            value={destSearch}
+            onChange={event => setDestSearch(event.target.value)}
+            placeholder="Search name, code, or enter location ID"
+            aria-label="Search destinations by name, code, or ID"
+            className="mb-1.5 min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+          />
           <select
             value={destNodeId || ''}
-            onChange={(e) => setDestNodeId(e.target.value)}
+            onChange={(e) => {
+              setDestNodeId(e.target.value);
+              setDestSearch('');
+            }}
             className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500"
           >
             <option value="">Select target destination...</option>
-            {nodes.map(n => {
+            {filterNodes(destSearch).map(n => {
               const unavailable = n.is_available === false || n.is_available === 0 ||
                 n.is_available === '0' || n.availability_status === 'unavailable';
               return (
@@ -827,7 +850,12 @@ export default function RouteSearchPanel({
       {showQrScanner && (
         <QrLocationScanner
           nodes={nodes}
-          onLocationSelected={setStartNodeId}
+          onLocationSelected={(id) => {
+            setStartNodeId(id);
+            setStartSearch('');
+            const location = nodes.find(node => node.id === id);
+            setVoiceMessage(location ? `Current location set to ${location.name}. Select a destination and calculate the route.` : '');
+          }}
           onClose={() => setShowQrScanner(false)}
         />
       )}

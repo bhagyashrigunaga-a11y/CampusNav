@@ -14,6 +14,69 @@ import {
 } from './defaultData';
 
 const API_BASE = '/api';
+const OFFLINE_DB_NAME = 'campusnav-offline';
+const OFFLINE_DB_VERSION = 1;
+const OFFLINE_STORE = 'campus-data';
+const OFFLINE_STALE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+const FLOOR_PLAN_CACHE = 'campusnav-floorplans-v1';
+const bundledMapChecks = new Map();
+
+function openOfflineDatabase() {
+  if (!('indexedDB' in window)) {
+    return Promise.reject(new Error('IndexedDB is not supported in this browser.'));
+  }
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(OFFLINE_DB_NAME, OFFLINE_DB_VERSION);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(OFFLINE_STORE)) {
+        request.result.createObjectStore(OFFLINE_STORE);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Could not open offline data storage.'));
+  });
+}
+
+async function saveOfflineSnapshot(snapshot) {
+  const database = await openOfflineDatabase();
+  await new Promise((resolve, reject) => {
+    const transaction = database.transaction(OFFLINE_STORE, 'readwrite');
+    transaction.objectStore(OFFLINE_STORE).put(snapshot, 'campus');
+    transaction.oncomplete = resolve;
+    transaction.onerror = () => reject(transaction.error || new Error('Could not save offline campus data.'));
+    transaction.onabort = () => reject(transaction.error || new Error('Offline campus data save was cancelled.'));
+  });
+  database.close();
+}
+
+async function readOfflineSnapshot() {
+  if (!('indexedDB' in window)) return null;
+  const database = await openOfflineDatabase();
+  const snapshot = await new Promise((resolve, reject) => {
+    const request = database.transaction(OFFLINE_STORE, 'readonly')
+      .objectStore(OFFLINE_STORE).get('campus');
+    request.onsuccess = () => resolve(request.result || null);
+    request.onerror = () => reject(request.error || new Error('Could not read offline campus data.'));
+  });
+  database.close();
+  return snapshot;
+}
+
+export async function getOfflineDataStatus() {
+  try {
+    const snapshot = await readOfflineSnapshot();
+    if (!snapshot?.savedAt) return null;
+    const ageMs = Date.now() - snapshot.savedAt;
+    return {
+      savedAt: snapshot.savedAt,
+      stale: ageMs > OFFLINE_STALE_AFTER_MS,
+      cachedLocationCount: snapshot.nodes?.length || 0
+    };
+  } catch (error) {
+    console.warn('[Offline] Could not inspect cached campus data.', error);
+    return null;
+  }
+}
 
 async function safeFetchJson(url, options = {}) {
   try {
@@ -30,12 +93,48 @@ async function safeFetchJson(url, options = {}) {
   }
 }
 
+async function validateBundledFloorPlans(floors) {
+  return Promise.all(floors.map(async floor => {
+    const imageUrl = typeof floor.map_image_url === 'string' ? floor.map_image_url : '';
+    if (imageUrl && !imageUrl.startsWith('/') && !/^https?:\/\//i.test(imageUrl)) {
+      return {
+        ...floor,
+        map_image_url: '',
+        map_image_error: 'This floor plan is stored in S3, but the server did not provide a usable URL.'
+      };
+    }
+    if (!imageUrl.startsWith('/assets/maps/')) return floor;
+
+    let check = bundledMapChecks.get(imageUrl);
+    if (!check) {
+      check = fetch(imageUrl, { method: 'HEAD', cache: 'no-store' })
+        .then(response => ({
+          available: response.ok && (response.headers.get('content-type') || '').startsWith('image/'),
+          failed: false
+        }))
+        .catch(() => ({ available: false, failed: true }));
+      bundledMapChecks.set(imageUrl, check);
+    }
+
+    const result = await check;
+    if (result.available) return floor;
+    return {
+      ...floor,
+      map_image_url: '',
+      map_image_error: result.failed
+        ? 'The application could not verify this local floor-plan file.'
+        : 'The configured floor-plan file is missing from the application assets.'
+    };
+  }));
+}
+
 // Campus data APIs
 
 export async function fetchBlocks() {
   const data = await safeFetchJson(`${API_BASE}/blocks`);
   if (data && Array.isArray(data)) return data;
-  return defaultBlocks;
+  const snapshot = await readOfflineSnapshot().catch(() => null);
+  return snapshot?.blocks || defaultBlocks;
 }
 
 export async function fetchFloors(blockId) {
@@ -44,9 +143,24 @@ export async function fetchFloors(blockId) {
     : `${API_BASE}/floors`;
 
   const data = await safeFetchJson(url);
-  if (data && Array.isArray(data)) return data;
+  if (data && Array.isArray(data)) return validateBundledFloorPlans(data);
 
-  return defaultFloors;
+  const snapshot = await readOfflineSnapshot().catch(() => null);
+  const floors = (snapshot?.floors || defaultFloors).map(floor => {
+    const imageUrl = typeof floor.map_image_url === 'string' ? floor.map_image_url : '';
+    const canUseOfflineImage = imageUrl.startsWith('/offline-maps/');
+    if (!imageUrl || canUseOfflineImage) return floor;
+    return {
+      ...floor,
+      map_image_url: '',
+      map_image_error: floor.map_image_error ||
+        'The cached floor plan link is not usable offline. Refresh the campus snapshot while online.'
+    };
+  });
+  const validatedFloors = await validateBundledFloorPlans(floors);
+  return blockId
+    ? validatedFloors.filter(floor => floor.block_id === blockId)
+    : validatedFloors;
 }
 
 export async function fetchNodes(floorId, blockId) {
@@ -62,7 +176,8 @@ export async function fetchNodes(floorId, blockId) {
 
   if (data && Array.isArray(data)) return data;
 
-  let nodes = defaultNodes;
+  const snapshot = await readOfflineSnapshot().catch(() => null);
+  let nodes = snapshot?.nodes || defaultNodes;
 
   if (floorId) nodes = nodes.filter(n => n.floor_id === floorId);
   if (blockId) nodes = nodes.filter(n => n.block_id === blockId);
@@ -79,7 +194,8 @@ export async function fetchEdges(floorId) {
 
   if (data && Array.isArray(data)) return data;
 
-  return defaultEdges;
+  const snapshot = await readOfflineSnapshot().catch(() => null);
+  return snapshot?.edges || defaultEdges;
 }
 
 export async function fetchFaculty(query = '') {
@@ -100,8 +216,113 @@ export async function fetchFaculty(query = '') {
         if (Array.isArray(data)) return data;
       }
     }
+    const snapshot = await readOfflineSnapshot().catch(() => null);
+    if (Array.isArray(snapshot?.faculty)) return snapshot.faculty;
     throw error;
   }
+}
+
+
+export async function calculateEmergencyRoutes(sourceId, algorithm = 'dijkstra') {
+  let response = null;
+
+  try {
+    response = await fetch(`${API_BASE}/emergency/routes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sourceId, algorithm })
+    });
+  } catch (error) {
+    console.warn(
+      '[API] Backend unavailable; using the saved campus graph for emergency routing.',
+      error
+    );
+  }
+
+  if (response) {
+    const data = await response.json();
+
+    if (!response.ok || !data?.success) {
+      throw new Error(data?.error || 'The server could not calculate an emergency route.');
+    }
+
+    return data;
+  }
+
+  const [nodes, edges] = await Promise.all([fetchNodes(), fetchEdges()]);
+
+  const source = nodes.find(node => node.id === sourceId);
+
+  if (!source) {
+    throw new Error('Current location was not found in the saved campus graph.');
+  }
+
+  if (
+    source.is_available === false ||
+    source.is_available === 0 ||
+    source.is_available === '0' ||
+    source.availability_status === 'unavailable'
+  ) {
+    throw new Error('The current location is unavailable for evacuation routing.');
+  }
+
+  const destination = nodes.find(node => node.id === 'out-node-gate');
+
+  if (!destination) {
+    throw new Error('The Main Campus Gate destination is missing from the saved campus graph.');
+  }
+
+  if (destination.is_available === false || destination.is_available === 0 ||
+      destination.is_available === '0' || destination.availability_status === 'unavailable') {
+    throw new Error('The Main Campus Gate destination is unavailable.');
+  }
+
+  if (sourceId === destination.id) {
+    return {
+      success: true,
+      sourceId,
+      algorithm,
+      routes: [],
+      nearest: null,
+      offline: true
+    };
+  }
+
+  const route = clientDijkstra(
+    nodes,
+    edges,
+    sourceId,
+    destination.id,
+    false,
+    algorithm,
+    { avoidEdgeTypes: ['lift'] }
+  );
+
+  const routes = route.success
+    ? [{ exit: destination, route }]
+    : [];
+
+  return {
+    success: true,
+    sourceId,
+    algorithm,
+    routes,
+    nearest: routes[0] || null,
+    offline: true
+  };
+}
+
+
+export async function fetchEmergencyHotlines() {
+  const response = await fetch(`${API_BASE}/emergency/hotlines`);
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data?.error || 'Emergency hotline directory request failed.');
+  }
+  if (!Array.isArray(data)) {
+    throw new Error('Emergency hotline directory returned an invalid response.');
+  }
+  return data;
 }
 
 // Offline storage
@@ -110,16 +331,33 @@ export async function saveCampusOffline() {
   if (!('caches' in window) || !('serviceWorker' in navigator)) {
     throw new Error('Offline storage is not supported in this browser.');
   }
+  if (!navigator.onLine) {
+    throw new Error('Connect to the internet before refreshing the offline campus snapshot.');
+  }
+  const healthCheck = await fetch(`${API_BASE}/health`, { cache: 'no-store' });
+  if (!healthCheck.ok) {
+    throw new Error('CampusNav could not verify the live server. The existing offline snapshot was not replaced.');
+  }
 
+  const fetchLiveDataset = async (path) => {
+    const response = await fetch(`${API_BASE}${path}`, { cache: 'no-store' });
+    if (!response.ok || response.headers.get('X-CampusNav-Stale-Cache') === 'true') {
+      throw new Error(`Could not refresh ${path} from the live server.`);
+    }
+    const data = await response.json();
+    if (!Array.isArray(data)) throw new Error(`The live server returned invalid ${path} data.`);
+    return data;
+  };
   const [blocks, floors, nodes, edges, faculty] = await Promise.all([
-    fetchBlocks(),
-    fetchFloors(),
-    fetchNodes(),
-    fetchEdges(),
-    fetchFaculty()
+    fetchLiveDataset('/blocks'),
+    fetchLiveDataset('/floors'),
+    fetchLiveDataset('/nodes'),
+    fetchLiveDataset('/edges'),
+    fetchLiveDataset('/faculty')
   ]);
 
   const cache = await caches.open('campusnav-offline-v1');
+  const floorPlanCache = await caches.open(FLOOR_PLAN_CACHE);
 
   const mapUrl = '/assets/maps/rvu_campus_map.jpg';
   const mapResponse = await fetch(mapUrl);
@@ -130,9 +368,29 @@ export async function saveCampusOffline() {
 
   await cache.put(mapUrl, mapResponse);
 
+  let cachedFloorPlanCount = 0;
+  let unavailableFloorPlanCount = 0;
+  const offlineFloors = await Promise.all(floors.map(async floor => {
+    if (!floor.map_image_url) return { ...floor, map_image_url: '' };
+    const offlineUrl = `/offline-maps/${encodeURIComponent(floor.id)}`;
+    try {
+      const response = await fetch(floor.map_image_url, { cache: 'no-store' });
+      if (!response.ok) {
+        unavailableFloorPlanCount += 1;
+        return { ...floor, map_image_url: '' };
+      }
+      await floorPlanCache.put(offlineUrl, response);
+      cachedFloorPlanCount += 1;
+      return { ...floor, map_image_url: offlineUrl };
+    } catch (error) {
+      unavailableFloorPlanCount += 1;
+      console.warn(`[Offline] Could not cache the floor plan for ${floor.name}.`, error);
+      return { ...floor, map_image_url: '' };
+    }
+  }));
+
   const datasets = [
     ['/api/blocks', blocks],
-    ['/api/floors', floors],
     ['/api/nodes', nodes],
     ['/api/edges', edges],
     ['/api/faculty', faculty]
@@ -148,10 +406,21 @@ export async function saveCampusOffline() {
       )
     )
   );
+  await saveOfflineSnapshot({
+    blocks,
+    floors: offlineFloors,
+    nodes,
+    edges,
+    faculty,
+    savedAt: Date.now()
+  });
 
   return {
     cachedFloorCount: floors.length,
-    cachedLocationCount: nodes.length
+    cachedLocationCount: nodes.length,
+    cachedFloorPlanCount,
+    unavailableFloorPlanCount,
+    savedAt: Date.now()
   };
 }
 
@@ -184,7 +453,8 @@ export async function calculateRoute(
   sourceId,
   destinationId,
   accessible = false,
-  algorithm = 'dijkstra'
+  algorithm = 'dijkstra',
+  avoidLift = false
 ) {
   let response = null;
 
@@ -196,7 +466,8 @@ export async function calculateRoute(
         sourceId,
         destinationId,
         accessible,
-        algorithm
+        algorithm,
+        avoidLift
       })
     });
   } catch (error) {
@@ -229,7 +500,8 @@ export async function calculateRoute(
     sourceId,
     destinationId,
     accessible,
-    algorithm
+    algorithm,
+    avoidLift ? { avoidEdgeTypes: ['lift'] } : {}
   );
 
   if (!route.success) {
@@ -245,7 +517,8 @@ export async function calculateRoute(
       sourceId,
       destinationId,
       true,
-      algorithm
+      algorithm,
+      avoidLift ? { avoidEdgeTypes: ['lift'] } : {}
     );
   }
 
@@ -400,6 +673,86 @@ export async function adminCheckSession() {
 
 // Administrator node management
 
+export async function adminCreateBlock(blockData) {
+  return requestAdminJson('/admin/blocks', {
+    method: 'POST',
+    body: JSON.stringify(blockData)
+  });
+}
+
+export async function adminUpdateBlock(id, blockData) {
+  return requestAdminJson(`/admin/blocks/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(blockData)
+  });
+}
+
+export async function adminDeleteBlock(id) {
+  return requestAdminJson(`/admin/blocks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function adminCreateFloor(floorData) {
+  return requestAdminJson('/admin/floors', {
+    method: 'POST',
+    body: JSON.stringify(floorData)
+  });
+}
+
+export async function adminUpdateFloor(id, floorData) {
+  return requestAdminJson(`/admin/floors/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(floorData)
+  });
+}
+
+export async function adminDeleteFloor(id) {
+  return requestAdminJson(`/admin/floors/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function adminListQrLocations() {
+  return requestAdminJson('/admin/qr-locations');
+}
+
+export async function adminCreateQrLocation(record) {
+  return requestAdminJson('/admin/qr-locations', {
+    method: 'POST',
+    body: JSON.stringify(record)
+  });
+}
+
+export async function adminUpdateQrLocation(id, record) {
+  return requestAdminJson(`/admin/qr-locations/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(record)
+  });
+}
+
+export async function adminDeleteQrLocation(id) {
+  return requestAdminJson(`/admin/qr-locations/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function adminListEmergencyHotlines() {
+  return requestAdminJson('/admin/emergency/hotlines');
+}
+
+export async function adminCreateEmergencyHotline(record) {
+  return requestAdminJson('/admin/emergency/hotlines', {
+    method: 'POST',
+    body: JSON.stringify(record)
+  });
+}
+
+export async function adminUpdateEmergencyHotline(id, record) {
+  return requestAdminJson(`/admin/emergency/hotlines/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(record)
+  });
+}
+
+export async function adminDeleteEmergencyHotline(id) {
+  return requestAdminJson(`/admin/emergency/hotlines/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
 export async function adminCreateNode(nodeData) {
   return requestAdminJson('/admin/nodes', {
     method: 'POST',
@@ -434,11 +787,15 @@ export async function adminCreateEdge(edgeData) {
 }
 
 export async function adminUpdateEdgeStatus(id, isBlocked) {
+  return adminUpdateEdge(id, { is_blocked: isBlocked });
+}
+
+export async function adminUpdateEdge(id, edgeData) {
   return requestAdminJson(
     `/admin/edges/${encodeURIComponent(id)}`,
     {
       method: 'PUT',
-      body: JSON.stringify({ is_blocked: isBlocked })
+      body: JSON.stringify(edgeData)
     }
   );
 }
@@ -490,12 +847,6 @@ export async function adminDeleteFaculty(id) {
 
 export async function adminGetStats() {
   return requestAdminJson('/admin/stats');
-}
-
-export async function adminResetDatabase() {
-  return requestAdminJson('/admin/reset', {
-    method: 'POST'
-  });
 }
 
 // AWS S3 floor-plan upload
